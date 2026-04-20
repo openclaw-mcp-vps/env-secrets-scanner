@@ -1,129 +1,74 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 import { Octokit } from "@octokit/rest";
-import { z } from "zod";
 
-const githubTokenResponse = z.object({
-  access_token: z.string(),
-  scope: z.string().optional(),
-  token_type: z.string().optional()
-});
+const GITHUB_API_VERSION = "2022-11-28";
 
-const githubUserResponse = z.object({
-  login: z.string(),
-  id: z.number(),
-  avatar_url: z.string().url().optional().nullable(),
-  html_url: z.string().url().optional().nullable()
-});
+export type GitHubAuthUser = {
+  id: number;
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+  email: string;
+};
 
 export type GitHubRepoSummary = {
   id: number;
+  owner: string;
   name: string;
   fullName: string;
-  owner: string;
   private: boolean;
   defaultBranch: string;
-  pushedAt: string | null;
   htmlUrl: string;
 };
 
-export type CommitPatch = {
-  sha: string;
-  message: string;
-  committedAt: string;
-  files: Array<{
-    filename: string;
-    status: string;
-    patch: string | null;
-    additions: number;
-    deletions: number;
-  }>;
+export type CommitPatchFile = {
+  filename: string;
+  status?: string;
+  patch?: string;
 };
 
-function stateSecret() {
-  return process.env.GITHUB_OAUTH_STATE_SECRET ?? "dev-oauth-state-secret";
+export type CommitScanData = {
+  sha: string;
+  htmlUrl: string;
+  files: CommitPatchFile[];
+};
+
+function getClientId() {
+  const value = process.env.GITHUB_CLIENT_ID;
+  if (!value) {
+    throw new Error("Missing GITHUB_CLIENT_ID environment variable.");
+  }
+  return value;
 }
 
-function base64UrlEncode(value: string) {
-  return Buffer.from(value).toString("base64url");
+function getClientSecret() {
+  const value = process.env.GITHUB_CLIENT_SECRET;
+  if (!value) {
+    throw new Error("Missing GITHUB_CLIENT_SECRET environment variable.");
+  }
+  return value;
 }
 
-function base64UrlDecode(value: string) {
-  return Buffer.from(value, "base64url").toString("utf8");
+export function createGitHubClient(accessToken: string) {
+  return new Octokit({
+    auth: accessToken,
+    userAgent: "env-secrets-scanner/1.0.0"
+  });
 }
 
-export function createSignedState(sessionToken: string) {
-  const payload = JSON.stringify({
-    sessionToken,
-    nonce: crypto.randomUUID(),
-    iat: Date.now()
+export function buildGitHubAuthorizeUrl(state: string) {
+  const params = new URLSearchParams({
+    client_id: getClientId(),
+    redirect_uri: `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/auth/github`,
+    scope: "repo,read:user,user:email,admin:repo_hook",
+    state,
+    allow_signup: "true"
   });
 
-  const payloadB64 = base64UrlEncode(payload);
-  const sig = crypto
-    .createHmac("sha256", stateSecret())
-    .update(payloadB64)
-    .digest("base64url");
-
-  return `${payloadB64}.${sig}`;
+  return `https://github.com/login/oauth/authorize?${params.toString()}`;
 }
 
-export function readSignedState(state: string) {
-  const [payloadB64, sig] = state.split(".");
-  if (!payloadB64 || !sig) {
-    throw new Error("Invalid OAuth state format.");
-  }
-
-  const expectedSig = crypto
-    .createHmac("sha256", stateSecret())
-    .update(payloadB64)
-    .digest("base64url");
-
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
-    throw new Error("OAuth state signature mismatch.");
-  }
-
-  const parsed = z
-    .object({
-      sessionToken: z.string().min(12),
-      nonce: z.string().min(1),
-      iat: z.number()
-    })
-    .parse(JSON.parse(base64UrlDecode(payloadB64)));
-
-  const maxAgeMs = 10 * 60 * 1000;
-  if (Date.now() - parsed.iat > maxAgeMs) {
-    throw new Error("OAuth state expired.");
-  }
-
-  return parsed;
-}
-
-export function getGitHubOAuthUrl(state: string) {
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  if (!clientId) {
-    throw new Error("GITHUB_CLIENT_ID is required.");
-  }
-
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
-  const callbackUrl = `${appUrl}/api/auth/github`;
-
-  const url = new URL("https://github.com/login/oauth/authorize");
-  url.searchParams.set("client_id", clientId);
-  url.searchParams.set("redirect_uri", callbackUrl);
-  url.searchParams.set("scope", "repo read:org admin:repo_hook");
-  url.searchParams.set("state", state);
-
-  return url.toString();
-}
-
-export async function exchangeGitHubCode(code: string) {
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-
-  if (!clientId || !clientSecret) {
-    throw new Error("Missing GitHub OAuth credentials.");
-  }
-
+export async function exchangeCodeForAccessToken(code: string) {
   const response = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: {
@@ -131,247 +76,249 @@ export async function exchangeGitHubCode(code: string) {
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      client_id: clientId,
-      client_secret: clientSecret,
+      client_id: getClientId(),
+      client_secret: getClientSecret(),
       code
     })
   });
 
   if (!response.ok) {
-    throw new Error(`GitHub token exchange failed with status ${response.status}.`);
+    throw new Error(`GitHub token exchange failed with ${response.status}.`);
   }
 
-  const json = await response.json();
-  return githubTokenResponse.parse(json).access_token;
+  const data = (await response.json()) as {
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+
+  if (!data.access_token) {
+    throw new Error(data.error_description || data.error || "Missing access token.");
+  }
+
+  return data.access_token;
 }
 
-function octokitForToken(accessToken: string) {
-  return new Octokit({ auth: accessToken });
-}
-
-export async function fetchGitHubUser(accessToken: string) {
-  const octokit = octokitForToken(accessToken);
-  const { data } = await octokit.users.getAuthenticated();
-
-  return githubUserResponse.parse(data);
-}
-
-export async function listGitHubRepos(accessToken: string) {
-  const octokit = octokitForToken(accessToken);
-
-  const repos = await octokit.paginate(octokit.repos.listForAuthenticatedUser, {
-    affiliation: "owner,collaborator,organization_member",
-    sort: "pushed",
-    per_page: 100
+export async function fetchGitHubUser(accessToken: string): Promise<GitHubAuthUser> {
+  const octokit = createGitHubClient(accessToken);
+  const userResponse = await octokit.request("GET /user", {
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    }
   });
 
-  return repos.slice(0, 100).map<GitHubRepoSummary>((repo) => ({
-    id: repo.id,
-    name: repo.name,
-    fullName: repo.full_name,
-    owner: repo.owner?.login ?? repo.full_name.split("/")[0],
-    private: repo.private,
-    defaultBranch: repo.default_branch,
-    pushedAt: repo.pushed_at,
-    htmlUrl: repo.html_url
-  }));
+  const profile = userResponse.data;
+  let email = profile.email ?? "";
+
+  if (!email) {
+    const emailResponse = await octokit.request("GET /user/emails", {
+      headers: {
+        "X-GitHub-Api-Version": GITHUB_API_VERSION
+      }
+    });
+
+    const primary = emailResponse.data.find((entry) => entry.primary && entry.verified);
+    email = primary?.email || emailResponse.data[0]?.email || `${profile.login}@users.noreply.github.com`;
+  }
+
+  return {
+    id: profile.id,
+    login: profile.login,
+    name: profile.name,
+    avatarUrl: profile.avatar_url,
+    email
+  };
+}
+
+export async function listAccessibleRepos(accessToken: string) {
+  const octokit = createGitHubClient(accessToken);
+  const repos = await octokit.paginate(octokit.repos.listForAuthenticatedUser, {
+    per_page: 100,
+    sort: "updated",
+    affiliation: "owner,collaborator,organization_member",
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    }
+  });
+
+  return repos.map((repo) =>
+    ({
+      id: repo.id,
+      owner: repo.owner?.login || "",
+      name: repo.name,
+      fullName: repo.full_name,
+      private: repo.private,
+      defaultBranch: repo.default_branch,
+      htmlUrl: repo.html_url
+    }) satisfies GitHubRepoSummary
+  );
 }
 
 export async function getRepoByFullName(accessToken: string, fullName: string) {
   const [owner, repo] = fullName.split("/");
+
   if (!owner || !repo) {
-    throw new Error("Repository must be in owner/name format.");
+    throw new Error("Repository must use owner/name format.");
   }
 
-  const octokit = octokitForToken(accessToken);
-  const { data } = await octokit.repos.get({ owner, repo });
-
-  return {
-    id: data.id,
-    name: data.name,
-    fullName: data.full_name,
-    owner: data.owner.login,
-    private: data.private,
-    defaultBranch: data.default_branch,
-    pushedAt: data.pushed_at,
-    htmlUrl: data.html_url
-  } satisfies GitHubRepoSummary;
-}
-
-export async function listRecentCommitShas(params: {
-  accessToken: string;
-  owner: string;
-  repo: string;
-  maxCommits: number;
-}) {
-  const octokit = octokitForToken(params.accessToken);
-  const commits: string[] = [];
-  const perPage = 100;
-  let page = 1;
-
-  while (commits.length < params.maxCommits) {
-    const { data } = await octokit.repos.listCommits({
-      owner: params.owner,
-      repo: params.repo,
-      per_page: perPage,
-      page
-    });
-
-    if (data.length === 0) {
-      break;
+  const octokit = createGitHubClient(accessToken);
+  const response = await octokit.repos.get({
+    owner,
+    repo,
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
     }
-
-    for (const commit of data) {
-      commits.push(commit.sha);
-      if (commits.length >= params.maxCommits) {
-        break;
-      }
-    }
-
-    if (data.length < perPage) {
-      break;
-    }
-
-    page += 1;
-  }
-
-  return commits;
-}
-
-export async function getCommitPatch(params: {
-  accessToken: string;
-  owner: string;
-  repo: string;
-  ref: string;
-}) {
-  const octokit = octokitForToken(params.accessToken);
-  const { data } = await octokit.repos.getCommit({
-    owner: params.owner,
-    repo: params.repo,
-    ref: params.ref
   });
 
-  return {
-    sha: data.sha,
-    message: data.commit.message,
-    committedAt: data.commit.committer?.date ?? new Date().toISOString(),
-    files: (data.files ?? []).map((file) => ({
-      filename: file.filename,
-      status: file.status,
-      patch: file.patch ?? null,
-      additions: file.additions,
-      deletions: file.deletions
-    }))
-  } satisfies CommitPatch;
+  return response.data;
 }
 
-export async function listHeadTextFiles(params: {
+export async function ensureRepositoryWebhook(input: {
+  accessToken: string;
+  owner: string;
+  repo: string;
+  callbackUrl: string;
+  secret: string;
+}) {
+  const octokit = createGitHubClient(input.accessToken);
+  const hooks = await octokit.paginate(octokit.repos.listWebhooks, {
+    owner: input.owner,
+    repo: input.repo,
+    per_page: 100,
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    }
+  });
+
+  const existing = hooks.find(
+    (hook) =>
+      hook.config?.url === input.callbackUrl &&
+      Array.isArray(hook.events) &&
+      hook.events.includes("push")
+  );
+
+  if (existing) {
+    return existing.id;
+  }
+
+  const created = await octokit.repos.createWebhook({
+    owner: input.owner,
+    repo: input.repo,
+    name: "web",
+    active: true,
+    events: ["push"],
+    config: {
+      url: input.callbackUrl,
+      content_type: "json",
+      insecure_ssl: "0",
+      secret: input.secret
+    },
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    }
+  });
+
+  return created.data.id;
+}
+
+export function verifyGitHubWebhookSignature(input: {
+  signatureHeader: string | null;
+  rawBody: string;
+  secret: string;
+}) {
+  if (!input.signatureHeader || !input.signatureHeader.startsWith("sha256=")) {
+    return false;
+  }
+
+  const digest = crypto
+    .createHmac("sha256", input.secret)
+    .update(input.rawBody)
+    .digest("hex");
+  const expected = `sha256=${digest}`;
+
+  if (expected.length !== input.signatureHeader.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(
+    Buffer.from(expected, "utf8"),
+    Buffer.from(input.signatureHeader, "utf8")
+  );
+}
+
+export async function listCommitShas(input: {
   accessToken: string;
   owner: string;
   repo: string;
   branch: string;
-  maxFiles: number;
+  maxCommits?: number;
 }) {
-  const octokit = octokitForToken(params.accessToken);
+  const octokit = createGitHubClient(input.accessToken);
+  const maxCommits = input.maxCommits ?? 500;
 
-  const { data: branchData } = await octokit.repos.getBranch({
-    owner: params.owner,
-    repo: params.repo,
-    branch: params.branch
-  });
+  const commits = await octokit.paginate(
+    octokit.repos.listCommits,
+    {
+      owner: input.owner,
+      repo: input.repo,
+      sha: input.branch,
+      per_page: 100,
+      headers: {
+        "X-GitHub-Api-Version": GITHUB_API_VERSION
+      }
+    },
+    (response, done) => {
+      if (response.data.length === 0) {
+        done();
+      }
 
-  const treeSha = branchData.commit.sha;
+      return response.data;
+    }
+  );
 
-  const { data: tree } = await octokit.git.getTree({
-    owner: params.owner,
-    repo: params.repo,
-    tree_sha: treeSha,
-    recursive: "true"
-  });
-
-  return tree.tree
-    .filter((item) => item.type === "blob" && item.path)
-    .map((item) => item.path as string)
-    .filter((path) => {
-      const lower = path.toLowerCase();
-      return ![
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-        ".pdf",
-        ".zip",
-        ".mp4",
-        ".mov",
-        ".avi",
-        ".ico",
-        ".woff",
-        ".woff2",
-        ".ttf",
-        ".eot"
-      ].some((ext) => lower.endsWith(ext));
-    })
-    .slice(0, params.maxFiles);
+  return commits.slice(0, maxCommits).map((commit) => commit.sha);
 }
 
-export async function getFileContentAtRef(params: {
+export async function getCommitScanData(input: {
   accessToken: string;
   owner: string;
   repo: string;
-  path: string;
-  ref: string;
-}) {
-  const octokit = octokitForToken(params.accessToken);
-  const { data } = await octokit.repos.getContent({
-    owner: params.owner,
-    repo: params.repo,
-    path: params.path,
-    ref: params.ref
+  sha: string;
+}): Promise<CommitScanData> {
+  const octokit = createGitHubClient(input.accessToken);
+  const response = await octokit.repos.getCommit({
+    owner: input.owner,
+    repo: input.repo,
+    ref: input.sha,
+    headers: {
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    }
   });
 
-  if (Array.isArray(data) || data.type !== "file" || !data.content) {
-    return null;
-  }
-
-  const normalized = data.content.replace(/\n/g, "");
-  const decoded = Buffer.from(normalized, "base64").toString("utf8");
-
-  if (decoded.includes("\u0000")) {
-    return null;
-  }
-
-  return decoded;
+  return {
+    sha: response.data.sha,
+    htmlUrl: response.data.html_url,
+    files:
+      response.data.files?.map((file) => ({
+        filename: file.filename,
+        status: file.status,
+        patch: file.patch
+      })) || []
+  };
 }
 
-function normalizeHexSignature(signatureHeader: string) {
-  const [algo, value] = signatureHeader.split("=");
-  if (algo !== "sha256" || !value) {
-    return null;
-  }
-
-  return value;
-}
-
-export function verifyGitHubWebhookSignature(params: {
-  payload: string;
-  signatureHeader: string | null;
-}) {
-  const secret = process.env.GITHUB_WEBHOOK_SECRET;
-  if (!secret) {
-    return true;
-  }
-
-  if (!params.signatureHeader) {
-    return false;
-  }
-
-  const signature = normalizeHexSignature(params.signatureHeader);
-  if (!signature) {
-    return false;
-  }
-
-  const digest = crypto.createHmac("sha256", secret).update(params.payload).digest("hex");
-
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(digest));
-}
+export type GitHubPushEventPayload = {
+  ref: string;
+  repository: {
+    full_name: string;
+    default_branch: string;
+    name: string;
+    owner: {
+      name?: string;
+      login?: string;
+    };
+  };
+  commits: Array<{
+    id: string;
+  }>;
+};

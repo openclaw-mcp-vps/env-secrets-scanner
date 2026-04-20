@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#0D1117"/>
+  <circle cx="220" cy="120" r="180" fill="#22D3EE" fill-opacity="0.12"/>
+  <circle cx="1050" cy="60" r="200" fill="#3B82F6" fill-opacity="0.13"/>
+  <rect x="100" y="120" width="1000" height="390" rx="24" fill="#111827" stroke="#1E293B"/>
+  <text x="150" y="230" fill="#E2E8F0" font-family="IBM Plex Sans, Arial" font-size="56" font-weight="700">
+    Env Secrets Scanner
+  </text>
+  <text x="150" y="290" fill="#22D3EE" font-family="IBM Plex Sans, Arial" font-size="30" font-weight="500">
+    One-click Git history + webhook credential leak detection
+  </text>
+  <rect x="150" y="340" width="900" height="90" rx="14" fill="#0B1220" stroke="#334155"/>
+  <text x="180" y="395" fill="#F43F5E" font-family="JetBrains Mono, monospace" font-size="30" font-weight="700">
+    3 critical secrets detected in recent commits
+  </text>
+</svg>

@@ -1,44 +1,61 @@
 import type { Metadata } from "next";
-import { Geist_Mono } from "next/font/google";
+import Script from "next/script";
+import { IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
-const mono = Geist_Mono({
+const ibmPlexSans = IBM_Plex_Sans({
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-sans"
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "700"],
   variable: "--font-mono"
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
-  title: {
-    default: "Env Secrets Scanner | Find Exposed Keys Before Attackers Do",
-    template: "%s | Env Secrets Scanner"
-  },
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"),
+  title: "Env Secrets Scanner | Git history + webhook secret detection",
   description:
-    "Connect GitHub, scan full commit history for leaked API keys and cloud credentials, and get precise remediation steps with continuous commit monitoring.",
+    "Scan every commit in your GitHub repository for exposed keys and credentials, then get remediation steps with live push monitoring.",
   keywords: [
-    "secret scanning",
+    "secrets scanner",
     "github security",
-    "api key leak",
-    "credential exposure",
-    "indie hacker security"
+    "api key leak detection",
+    "repository secret audit",
+    "devops security"
   ],
   openGraph: {
     title: "Env Secrets Scanner",
     description:
-      "One-click GitHub secret scanning with full-history coverage, commit watchdogs, and actionable remediation.",
-    type: "website",
+      "One-click GitHub scan for exposed API keys, cloud credentials, and private tokens across history + new commits.",
     url: "/",
-    siteName: "Env Secrets Scanner"
+    siteName: "Env Secrets Scanner",
+    images: [
+      {
+        url: "/og-image.svg",
+        width: 1200,
+        height: 630,
+        alt: "Env Secrets Scanner dashboard preview"
+      }
+    ],
+    type: "website"
   },
   twitter: {
     card: "summary_large_image",
     title: "Env Secrets Scanner",
     description:
-      "Stop leaked credentials from shipping. Full Git history scan + live commit watchdog."
+      "Hosted secret leak scanning with remediation tracking and live GitHub webhook monitoring.",
+    images: ["/og-image.svg"]
   },
   robots: {
     index: true,
     follow: true
+  },
+  icons: {
+    icon: "/favicon.svg"
   }
 };
 
@@ -48,8 +65,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
-      <body className={`${mono.variable} antialiased`}>{children}</body>
+    <html lang="en" className={`${ibmPlexSans.variable} ${jetbrainsMono.variable}`}>
+      <body className="bg-[#0d1117] text-slate-100 antialiased">{children}</body>
+      <Script src="https://app.lemonsqueezy.com/js/lemon.js" strategy="afterInteractive" />
     </html>
   );
 }

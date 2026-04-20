@@ -1,109 +1,114 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { readPaidFromRequest, readSessionFromRequest } from "@/lib/auth";
 import {
-  createScanRun,
-  getAccess,
-  getSession,
-  upsertRepo,
-  listReposForSession
+  createScan,
+  getRepositoryByIdForUser,
+  listFindingsForRepo,
+  listScansForRepo
 } from "@/lib/database";
-import { getRepoByFullName } from "@/lib/github";
-import { processScanJob } from "@/lib/scan-runner";
+import { executeScanJob } from "@/lib/scan-runner";
 import { enqueueScanJob } from "@/lib/queue";
-import { getSessionToken } from "@/lib/session";
 
-const bodySchema = z.object({
-  repoFullName: z.string().regex(/^[^/]+\/[^/]+$/),
-  triggerSource: z.enum(["manual", "webhook"]).default("manual"),
-  commitSha: z.string().min(7).max(64).optional()
+const createScanSchema = z.object({
+  repoId: z.number().int().positive(),
+  type: z.enum(["full-history", "push"]).default("full-history"),
+  commitShas: z.array(z.string().min(7)).optional()
 });
 
+function unauthorized(message: string) {
+  return NextResponse.json({ error: message }, { status: 401 });
+}
+
+export async function GET(request: NextRequest) {
+  const session = readSessionFromRequest(request);
+  if (!session) {
+    return unauthorized("Sign in required");
+  }
+
+  const repoId = Number(request.nextUrl.searchParams.get("repoId"));
+  if (!Number.isFinite(repoId)) {
+    return NextResponse.json({ error: "repoId query parameter is required." }, { status: 400 });
+  }
+
+  const repo = await getRepositoryByIdForUser(repoId, session.userId);
+  if (!repo) {
+    return NextResponse.json({ error: "Repository not found" }, { status: 404 });
+  }
+
+  const [scans, findings] = await Promise.all([
+    listScansForRepo(repoId, 20),
+    listFindingsForRepo(repoId, 500)
+  ]);
+
+  return NextResponse.json({ scans, findings });
+}
+
 export async function POST(request: NextRequest) {
-  try {
-    const sessionToken = await getSessionToken();
-    if (!sessionToken) {
-      return NextResponse.json({ error: "No active session. Refresh and try again." }, { status: 401 });
-    }
+  const session = readSessionFromRequest(request);
+  if (!session) {
+    return unauthorized("Sign in required");
+  }
 
-    const access = await getAccess(sessionToken);
-    if (!access.hasAccess) {
-      return NextResponse.json(
-        { error: "A paid plan is required before scanning repositories." },
-        { status: 402 }
-      );
-    }
+  const paid = readPaidFromRequest(request);
+  if (!paid || paid.userId !== session.userId) {
+    return NextResponse.json(
+      { error: "Paid access is required before starting scans." },
+      { status: 402 }
+    );
+  }
 
-    const session = await getSession(sessionToken);
-    if (!session?.github_access_token) {
-      return NextResponse.json(
-        { error: "Connect GitHub first to access repository scanning." },
-        { status: 401 }
-      );
-    }
+  const body = await request.json().catch(() => null);
+  const parsed = createScanSchema.safeParse(body);
 
-    const json = await request.json();
-    const payload = bodySchema.parse(json);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid scan request payload." }, { status: 400 });
+  }
 
-    const [owner, repo] = payload.repoFullName.split("/");
-    const repoMeta = await getRepoByFullName(session.github_access_token, payload.repoFullName);
+  const repo = await getRepositoryByIdForUser(parsed.data.repoId, session.userId);
+  if (!repo) {
+    return NextResponse.json({ error: "Repository not found" }, { status: 404 });
+  }
 
-    const existingRepos = await listReposForSession(sessionToken);
-    const isKnownRepo = existingRepos.some((item) => item.full_name === payload.repoFullName);
+  const scan = await createScan({
+    repoId: parsed.data.repoId,
+    mode: parsed.data.type,
+    triggeredBy: `user:${session.githubLogin}`
+  });
 
-    if (!isKnownRepo && existingRepos.length >= access.repoLimit) {
-      return NextResponse.json(
-        {
-          error: `Plan limit reached: ${access.repoLimit} repositories. Upgrade to increase monitored repos.`
-        },
-        { status: 403 }
-      );
-    }
+  const scanJob =
+    parsed.data.type === "full-history"
+      ? {
+          type: "full-history" as const,
+          repoId: parsed.data.repoId,
+          triggeredBy: `user:${session.githubLogin}`,
+          scanId: Number(scan.id)
+        }
+      : {
+          type: "push" as const,
+          repoId: parsed.data.repoId,
+          commitShas: parsed.data.commitShas || [],
+          triggeredBy: `user:${session.githubLogin}`,
+          scanId: Number(scan.id)
+        };
 
-    await upsertRepo({
-      sessionToken,
-      owner,
-      name: repo,
-      fullName: payload.repoFullName,
-      defaultBranch: repoMeta.defaultBranch
-    });
+  const queuedJob = await enqueueScanJob(scanJob);
 
-    const scanRunId = await createScanRun({
-      sessionToken,
-      repoFullName: payload.repoFullName,
-      triggerSource: payload.triggerSource,
-      commitSha: payload.commitSha
-    });
-
-    if (!scanRunId) {
-      return NextResponse.json({ error: "Failed to create scan run." }, { status: 500 });
-    }
-
-    const jobPayload = {
-      scanRunId,
-      sessionToken,
-      repoFullName: payload.repoFullName,
-      triggerSource: payload.triggerSource,
-      commitSha: payload.commitSha
-    } as const;
-
-    const queued = await enqueueScanJob(jobPayload);
-
-    if (!queued) {
-      await processScanJob(jobPayload);
-      return NextResponse.json({
-        ok: true,
-        mode: "inline",
-        scanRunId
-      });
-    }
-
+  if (queuedJob) {
     return NextResponse.json({
       ok: true,
       mode: "queued",
-      scanRunId
+      scanId: Number(scan.id),
+      queueId: queuedJob.id
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Scan request failed.";
-    return NextResponse.json({ error: message }, { status: 400 });
   }
+
+  const result = await executeScanJob(scanJob);
+
+  return NextResponse.json({
+    ok: true,
+    mode: "inline",
+    scanId: Number(scan.id),
+    result
+  });
 }

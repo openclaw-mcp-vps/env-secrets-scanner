@@ -1,158 +1,91 @@
-"use client";
-
-import { useState } from "react";
-import { Check, Loader2, ShieldAlert } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { CheckCircle2 } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 type PricingTableProps = {
-  compact?: boolean;
+  checkoutUrl: string;
 };
 
-declare global {
-  interface Window {
-    LemonSqueezy?: {
-      Url?: {
-        Open: (url: string) => void;
-      };
-    };
-  }
-}
-
-const plans = [
+const tiers = [
   {
-    code: "solo" as const,
-    name: "Solo Founder",
+    name: "Solo Repo",
     price: "$19",
-    cadence: "per repo / month",
-    target: "Best for indie hackers with 3-10 repos",
+    period: "/repo/mo",
+    description:
+      "Perfect for indie projects that need continuous secret leak monitoring.",
+    cta: "Protect a repository",
+    highlighted: false,
     features: [
-      "Full commit-history scan",
-      "Live push-event watchdog",
-      "Remediation playbook per finding",
-      "Email-ready leak report export"
+      "Unlimited full-history scans",
+      "Push webhook watchdog",
+      "Inline remediation guidance",
+      "Exportable findings timeline"
     ]
   },
   {
-    code: "org" as const,
-    name: "Org",
+    name: "Org Shield",
     price: "$99",
-    cadence: "per org / month",
-    target: "For teams that need broad repo coverage",
+    period: "/org/mo",
+    description:
+      "For founders managing multiple repos and collaborators under one dashboard.",
+    cta: "Protect the organization",
+    highlighted: true,
     features: [
-      "Up to 50 repos included",
-      "Cross-repo finding trends",
-      "Priority queue processing",
-      "Support for shared ownership workflows"
+      "Up to 10 active repositories",
+      "Team-wide webhook monitoring",
+      "Priority scan queue",
+      "Subscription webhook sync"
     ]
   }
 ];
 
-async function requestCheckout(planCode: "solo" | "org") {
-  const response = await fetch("/api/checkout", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ planCode })
-  });
-
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? "Failed to create Lemon Squeezy checkout.");
-  }
-
-  const body = (await response.json()) as { checkoutUrl: string };
-  return body.checkoutUrl;
-}
-
-export function PricingTable({ compact = false }: PricingTableProps) {
-  const [loadingPlan, setLoadingPlan] = useState<"solo" | "org" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleCheckout(planCode: "solo" | "org") {
-    setError(null);
-    setLoadingPlan(planCode);
-
-    try {
-      const checkoutUrl = await requestCheckout(planCode);
-      if (window.LemonSqueezy?.Url?.Open) {
-        window.LemonSqueezy.Url.Open(checkoutUrl);
-      } else {
-        window.open(checkoutUrl, "_blank", "noopener,noreferrer");
-      }
-    } catch (checkoutError) {
-      setError(checkoutError instanceof Error ? checkoutError.message : "Checkout failed.");
-    } finally {
-      setLoadingPlan(null);
-    }
-  }
-
+export function PricingTable({ checkoutUrl }: PricingTableProps) {
   return (
-    <section id="pricing" className={compact ? "" : "mx-auto w-full max-w-6xl px-4 py-16 sm:px-6 lg:px-8"}>
-      {!compact && (
-        <div className="mx-auto mb-10 max-w-2xl text-center">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-emerald-300">
-            Straightforward pricing
-          </p>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-100 sm:text-4xl">
-            Pay only for monitored repos
-          </h2>
-          <p className="mt-3 text-sm text-slate-300 sm:text-base">
-            No seat math, no enterprise lock-in. Activate repo monitoring in minutes and only keep the ones that matter.
-          </p>
-        </div>
-      )}
-
-      <div className="grid gap-6 md:grid-cols-2">
-        {plans.map((plan) => {
-          const isLoading = loadingPlan === plan.code;
-          return (
-            <Card
-              key={plan.code}
-              className="bg-slate-900/80 backdrop-blur"
+    <section id="pricing" className="mx-auto grid w-full max-w-6xl gap-6 lg:grid-cols-2">
+      {tiers.map((tier) => (
+        <Card
+          key={tier.name}
+          className={
+            tier.highlighted
+              ? "border-cyan-500/60 shadow-[0_0_0_1px_rgba(34,211,238,.35)]"
+              : "border-slate-800"
+          }
+        >
+          <CardHeader>
+            <CardTitle className="flex items-center justify-between">
+              <span>{tier.name}</span>
+              {tier.highlighted ? (
+                <span className="rounded-full bg-cyan-500/20 px-3 py-1 text-xs font-medium text-cyan-300">
+                  Best for teams
+                </span>
+              ) : null}
+            </CardTitle>
+            <CardDescription>{tier.description}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            <div>
+              <p className="text-4xl font-bold text-slate-100">
+                {tier.price}
+                <span className="ml-1 text-lg font-medium text-slate-400">{tier.period}</span>
+              </p>
+            </div>
+            <ul className="space-y-2">
+              {tier.features.map((feature) => (
+                <li key={feature} className="flex items-start gap-2 text-sm text-slate-300">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 text-cyan-400" />
+                  <span>{feature}</span>
+                </li>
+              ))}
+            </ul>
+            <a
+              href={checkoutUrl}
+              data-ls-modal="true"
+              className="inline-flex w-full items-center justify-center rounded-md bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
             >
-              <CardContent className="p-6">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">{plan.name}</p>
-              <p className="mt-3 text-4xl font-semibold text-slate-100">{plan.price}</p>
-              <p className="text-sm text-slate-400">{plan.cadence}</p>
-              <p className="mt-3 text-sm text-slate-300">{plan.target}</p>
-              <ul className="mt-5 space-y-2 text-sm text-slate-200">
-                {plan.features.map((feature) => (
-                  <li key={feature} className="flex items-start gap-2">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                    <span>{feature}</span>
-                  </li>
-                ))}
-              </ul>
-              <Button
-                type="button"
-                variant="emerald"
-                className="mt-6 flex w-full items-center gap-2 py-2.5"
-                onClick={() => handleCheckout(plan.code)}
-                disabled={isLoading}
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Preparing checkout
-                  </>
-                ) : (
-                  "Start Protected Scanning"
-                )}
-              </Button>
-              </CardContent>
-            </Card>
-          );
-        })}
-      </div>
-
-      {error && (
-        <p className="mt-4 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-          <ShieldAlert className="h-4 w-4" />
-          {error}
-        </p>
-      )}
+              {tier.cta}
+            </a>
+          </CardContent>
+        </Card>
+      ))}
     </section>
   );
 }

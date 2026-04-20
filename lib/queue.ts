@@ -1,75 +1,69 @@
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
+import type { ScanJob } from "@/lib/scan-runner";
 
-export type ScanJobPayload = {
-  scanRunId: string;
-  sessionToken: string;
-  repoFullName: string;
-  triggerSource: "manual" | "webhook";
-  commitSha?: string;
-};
+const SCAN_QUEUE_NAME = "repo-secret-scans";
 
-const globalForQueue = globalThis as unknown as {
-  redisConnection: IORedis | undefined;
-  scanQueue: Queue<ScanJobPayload> | undefined;
-};
+let redisClient: IORedis | null = null;
+let scanQueue: Queue<ScanJob> | null = null;
 
-function createRedisConnection() {
-  const redisUrl = process.env.REDIS_URL;
-  if (!redisUrl) {
+export function hasRedisQueue() {
+  return Boolean(process.env.REDIS_URL);
+}
+
+function getRedisClient() {
+  if (!process.env.REDIS_URL) {
     return null;
   }
 
-  return new IORedis(redisUrl, {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: false
-  });
-}
-
-export function getRedisConnection() {
-  if (globalForQueue.redisConnection !== undefined) {
-    return globalForQueue.redisConnection;
+  if (!redisClient) {
+    redisClient = new IORedis(process.env.REDIS_URL, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false
+    });
   }
 
-  globalForQueue.redisConnection = createRedisConnection() ?? undefined;
-  return globalForQueue.redisConnection;
+  return redisClient;
 }
 
 export function getScanQueue() {
-  if (globalForQueue.scanQueue) {
-    return globalForQueue.scanQueue;
-  }
-
-  const connection = getRedisConnection();
-  if (!connection) {
+  if (!hasRedisQueue()) {
     return null;
   }
 
-  globalForQueue.scanQueue = new Queue<ScanJobPayload>("scan-jobs", {
-    connection,
-    defaultJobOptions: {
-      removeOnComplete: true,
-      removeOnFail: 100,
-      attempts: 2,
-      backoff: {
-        type: "exponential",
-        delay: 1000
-      }
+  if (!scanQueue) {
+    const connection = getRedisClient();
+    if (!connection) {
+      return null;
     }
-  });
 
-  return globalForQueue.scanQueue;
+    scanQueue = new Queue<ScanJob>(SCAN_QUEUE_NAME, { connection });
+  }
+
+  return scanQueue;
 }
 
-export async function enqueueScanJob(payload: ScanJobPayload) {
+export async function enqueueScanJob(job: ScanJob) {
   const queue = getScanQueue();
   if (!queue) {
     return null;
   }
 
-  await queue.add("scan-repo", payload, {
-    jobId: `scan:${payload.scanRunId}`
+  return queue.add(job.type, job, {
+    attempts: 3,
+    removeOnComplete: {
+      age: 24 * 60 * 60,
+      count: 500
+    },
+    removeOnFail: {
+      age: 7 * 24 * 60 * 60,
+      count: 500
+    },
+    backoff: {
+      type: "exponential",
+      delay: 2_000
+    }
   });
-
-  return true;
 }
+
+export { SCAN_QUEUE_NAME };

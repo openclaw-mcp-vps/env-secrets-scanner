@@ -11,26 +11,27 @@ NICHE: security-audit
 PRICE: $$19/mo per repo, $99/mo org/mo
 
 ARCHITECTURE SPEC:
-Next.js SaaS with GitHub OAuth integration that scans repositories for exposed secrets using regex patterns and entropy analysis. Background jobs process repo history and monitor new commits via webhooks, storing results in PostgreSQL with a clean dashboard for viewing findings and remediation steps.
+Next.js SaaS with GitHub OAuth integration that scans repositories for exposed secrets using configurable regex patterns and third-party APIs. Background jobs process full repo history and monitor new commits via webhooks, storing results in PostgreSQL with a clean dashboard for remediation tracking.
 
 PLANNED FILES:
 - app/page.tsx
 - app/dashboard/page.tsx
+- app/dashboard/repos/[id]/page.tsx
 - app/api/auth/github/route.ts
 - app/api/webhooks/github/route.ts
+- app/api/repos/route.ts
 - app/api/scan/route.ts
-- app/api/lemonsqueezy/webhook/route.ts
 - lib/github.ts
 - lib/scanner.ts
 - lib/database.ts
-- lib/lemonsqueezy.ts
-- components/repo-list.tsx
+- lib/auth.ts
+- components/repo-card.tsx
 - components/scan-results.tsx
 - components/pricing-table.tsx
 - workers/scan-worker.ts
 - prisma/schema.prisma
 
-DEPENDENCIES: next, tailwindcss, @auth/nextjs, @octokit/rest, prisma, @prisma/client, bullmq, ioredis, @lemonsqueezy/lemonsqueezy.js, zod, lucide-react, recharts
+DEPENDENCIES: next, tailwindcss, prisma, @prisma/client, next-auth, @auth/prisma-adapter, @octokit/rest, bullmq, ioredis, lemonsqueezy.js, zod, lucide-react, @radix-ui/react-dialog, @radix-ui/react-select
 
 REQUIREMENTS:
 - Next.js 15 with App Router (app/ directory)
