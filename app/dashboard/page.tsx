@@ -1,105 +1,168 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { ConnectRepoForm } from "@/components/connect-repo-form";
-import { PaywallGate } from "@/components/paywall-gate";
-import { RepoCard } from "@/components/repo-card";
-import { Badge } from "@/components/ui/badge";
-import { readPaidFromCookies, readSessionFromCookies } from "@/lib/auth";
-import { getCheckoutUrl } from "@/lib/billing";
-import { getActiveSubscriptionForUser, listRepoSummariesForUser } from "@/lib/database";
-import type { RepoSummary } from "@/lib/types";
+import { getServerSession } from "next-auth";
+import { AlertCircle, Database, GitBranch, ShieldCheck } from "lucide-react";
+
+import PaywallGate from "@/components/PaywallGate";
+import PricingTable from "@/components/PricingTable";
+import RepoCard from "@/components/RepoCard";
+import SecretAlert from "@/components/SecretAlert";
+import { authOptions } from "@/lib/auth";
+import {
+  hasActiveSubscription,
+  isDatabaseConfigured,
+  listFindingsForRepos,
+  listLatestScans,
+  upsertRepository,
+} from "@/lib/database";
+import { listUserRepositories } from "@/lib/github";
+import { PAID_ACCESS_COOKIE } from "@/lib/paywall";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const session = await readSessionFromCookies();
+  const session = await getServerSession(authOptions);
+
   if (!session) {
-    redirect("/");
+    redirect("/api/auth/signin/github?callbackUrl=/dashboard");
   }
 
-  const paidCookie = await readPaidFromCookies();
-  const subscription = await getActiveSubscriptionForUser(session.userId);
-  const repoRows = await listRepoSummariesForUser(session.userId);
+  if (!session.githubAccessToken) {
+    return (
+      <main className="mx-auto w-full max-w-4xl px-4 py-10 sm:px-6">
+        <div className="rounded-xl border border-[var(--border)] bg-[#0f1623] p-6">
+          <h1 className="text-xl font-semibold text-[var(--foreground)]">GitHub token missing</h1>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            Reconnect GitHub to grant repository read scope, then reload the dashboard.
+          </p>
+          <Link
+            href="/api/auth/github?callbackUrl=/dashboard"
+            className="mt-4 inline-flex rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-[#0d1117]"
+          >
+            Reconnect GitHub
+          </Link>
+        </div>
+      </main>
+    );
+  }
 
-  const repos: RepoSummary[] = repoRows.map((repo: {
-    id: number | string;
-    owner: string;
-    name: string;
-    full_name: string;
-    is_private: boolean;
-    default_branch: string;
-    open_findings: number;
-    latest_scan_at: string | null;
-    latest_scan_status: string | null;
-  }) => ({
-    id: Number(repo.id),
-    owner: repo.owner,
-    name: repo.name,
-    fullName: repo.full_name,
-    isPrivate: repo.is_private,
-    defaultBranch: repo.default_branch,
-    openFindings: repo.open_findings,
-    latestScanAt: repo.latest_scan_at,
-    latestScanStatus: repo.latest_scan_status as RepoSummary["latestScanStatus"]
-  }));
+  const databaseReady = isDatabaseConfigured();
+  const repositories = await listUserRepositories(session.githubAccessToken, 24);
 
-  const hasPaidAccess = Boolean(paidCookie && paidCookie.userId === session.userId);
-  const checkoutUrl = getCheckoutUrl();
+  if (databaseReady) {
+    await Promise.all(
+      repositories.map(async (repository) => {
+        await upsertRepository(repository);
+      }),
+    );
+  }
+
+  const repoIds = repositories.map((repository) => repository.id);
+
+  const [scanLookup, findings, subscriptionActive] = databaseReady
+    ? await Promise.all([
+        listLatestScans(repoIds),
+        listFindingsForRepos(repoIds, 80),
+        session.user?.email ? hasActiveSubscription(session.user.email) : Promise.resolve(false),
+      ])
+    : [
+        {} as Record<string, { status: string; findingCount: number; startedAt: string; finishedAt: string | null }>,
+        [],
+        false,
+      ];
+
+  const cookieStore = await cookies();
+  const hasPaidCookie = cookieStore.get(PAID_ACCESS_COOKIE)?.value === "1";
+  const hasAccess = hasPaidCookie;
 
   return (
-    <main className="mx-auto min-h-screen w-full max-w-6xl px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4">
+    <main className="mx-auto w-full max-w-7xl px-4 pb-12 pt-8 sm:px-6 lg:px-8">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm uppercase tracking-wide text-cyan-300">Env Secrets Scanner</p>
-          <h1 className="mt-1 text-3xl font-semibold text-slate-100">Dashboard</h1>
-          <p className="mt-2 text-sm text-slate-400">
-            Connected as <span className="font-medium text-slate-200">{session.githubLogin}</span>
+          <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">Dashboard</p>
+          <h1 className="mt-1 text-2xl font-semibold text-[var(--foreground)]">Repository Secret Risk</h1>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            Signed in as {session.user?.email ?? session.user?.name ?? "GitHub user"}
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          {hasPaidAccess ? (
-            <Badge variant="success">Paid access active</Badge>
-          ) : subscription ? (
-            <Badge variant="high">Subscription found, click unlock</Badge>
-          ) : (
-            <Badge variant="neutral">No active subscription cookie</Badge>
-          )}
-          <a
-            href="/api/auth/logout"
-            className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+        <div className="flex items-center gap-2">
+          <Link
+            href="/"
+            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+          >
+            Landing
+          </Link>
+          <Link
+            href="/api/auth/signout"
+            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--foreground)]"
           >
             Sign out
-          </a>
+          </Link>
         </div>
       </header>
 
-      <section className="mt-8 space-y-6">
-        {!hasPaidAccess ? <PaywallGate checkoutUrl={checkoutUrl} /> : null}
-
-        {hasPaidAccess ? <ConnectRepoForm /> : null}
-
-        <div>
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <h2 className="text-xl font-semibold text-slate-100">Connected repositories</h2>
-            <Link href="/" className="text-sm text-cyan-300 hover:text-cyan-200">
-              View pricing details
-            </Link>
+      {!databaseReady ? (
+        <section className="mt-6 rounded-xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-100">
+          <div className="flex items-center gap-2 font-semibold">
+            <Database className="size-4" />
+            DATABASE_URL is not configured
           </div>
+          <p className="mt-1 text-red-100/80">
+            Add a PostgreSQL connection string to persist scan history, findings, and Stripe purchase state.
+          </p>
+        </section>
+      ) : null}
 
-          {repos.length === 0 ? (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-8 text-sm text-slate-400">
-              No repositories connected yet. {hasPaidAccess ? "Connect one above to start scanning." : "Unlock paid access to connect repositories."}
-            </div>
-          ) : (
-            <div className="grid gap-4">
-              {repos.map((repo) => (
-                <RepoCard key={repo.id} repo={repo} />
-              ))}
-            </div>
-          )}
+      <section className="mt-6 flex flex-wrap gap-3">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--muted)]">
+          <GitBranch className="size-4" />
+          {repositories.length} repos connected
+        </div>
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--muted)]">
+          <ShieldCheck className="size-4" />
+          Cookie access {hasAccess ? "enabled" : "locked"}
+        </div>
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--muted)]">
+          <AlertCircle className="size-4" />
+          Stripe purchase {subscriptionActive ? "verified" : "not verified"}
         </div>
       </section>
+
+      {!hasAccess ? (
+        <section className="mt-6 space-y-4">
+          <PaywallGate />
+          <PricingTable compact />
+        </section>
+      ) : (
+        <>
+          <section className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {repositories.map((repository) => (
+              <RepoCard
+                key={repository.id}
+                repo={repository}
+                lastScan={scanLookup[String(repository.id)]}
+              />
+            ))}
+          </section>
+
+          <section className="mt-8">
+            <h2 className="text-lg font-semibold text-[var(--foreground)]">Recent findings</h2>
+            {findings.length === 0 ? (
+              <p className="mt-2 text-sm text-[var(--muted)]">
+                No active findings yet. Trigger a scan on one of your repositories.
+              </p>
+            ) : (
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                {findings.map((finding) => (
+                  <SecretAlert key={finding.id} finding={finding} />
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </main>
   );
 }

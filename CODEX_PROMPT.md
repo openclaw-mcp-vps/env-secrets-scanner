@@ -11,27 +11,25 @@ NICHE: security-audit
 PRICE: $$19/mo per repo, $99/mo org/mo
 
 ARCHITECTURE SPEC:
-Next.js SaaS with GitHub OAuth integration that scans repositories for exposed secrets using configurable regex patterns and third-party APIs. Background jobs process full repo history and monitor new commits via webhooks, storing results in PostgreSQL with a clean dashboard for remediation tracking.
+Next.js SaaS with GitHub OAuth integration that scans repositories for exposed secrets using pattern matching and entropy analysis. Background jobs process repo history and monitor new commits via webhooks, storing results in PostgreSQL with a clean dashboard for remediation.
 
 PLANNED FILES:
 - app/page.tsx
 - app/dashboard/page.tsx
-- app/dashboard/repos/[id]/page.tsx
 - app/api/auth/github/route.ts
 - app/api/webhooks/github/route.ts
-- app/api/repos/route.ts
 - app/api/scan/route.ts
+- components/RepoCard.tsx
+- components/SecretAlert.tsx
+- components/PricingTable.tsx
 - lib/github.ts
 - lib/scanner.ts
 - lib/database.ts
-- lib/auth.ts
-- components/repo-card.tsx
-- components/scan-results.tsx
-- components/pricing-table.tsx
+- lib/lemonsqueezy.ts
 - workers/scan-worker.ts
 - prisma/schema.prisma
 
-DEPENDENCIES: next, tailwindcss, prisma, @prisma/client, next-auth, @auth/prisma-adapter, @octokit/rest, bullmq, ioredis, lemonsqueezy.js, zod, lucide-react, @radix-ui/react-dialog, @radix-ui/react-select
+DEPENDENCIES: next, tailwindcss, prisma, @prisma/client, next-auth, @auth/prisma-adapter, @octokit/rest, bullmq, ioredis, stripe, @lemonsqueezy/lemonsqueezy.js, zod, lucide-react, @radix-ui/react-dialog, @radix-ui/react-select
 
 REQUIREMENTS:
 - Next.js 15 with App Router (app/ directory)
@@ -39,7 +37,7 @@ REQUIREMENTS:
 - Tailwind CSS v4
 - shadcn/ui components (npx shadcn@latest init, then add needed components)
 - Dark theme ONLY — background #0d1117, no light mode
-- Lemon Squeezy checkout overlay for payments
+- Stripe Payment Link for payments (hosted checkout — use the URL directly as the Buy button href)
 - Landing page that converts: hero, problem, solution, pricing, FAQ
 - The actual tool/feature behind a paywall (cookie-based access after purchase)
 - Mobile responsive
@@ -59,9 +57,13 @@ REQUIREMENTS:
   to package.json dependencies and re-run npm install + npm run build until it passes.
 
 ENVIRONMENT VARIABLES (create .env.example):
-- NEXT_PUBLIC_LEMON_SQUEEZY_STORE_ID
-- NEXT_PUBLIC_LEMON_SQUEEZY_PRODUCT_ID
-- LEMON_SQUEEZY_WEBHOOK_SECRET
+- NEXT_PUBLIC_STRIPE_PAYMENT_LINK  (full URL, e.g. https://buy.stripe.com/test_XXX)
+- NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY  (pk_test_... or pk_live_...)
+- STRIPE_WEBHOOK_SECRET  (set when webhook is wired)
+
+BUY BUTTON RULE: the Buy button's href MUST be `process.env.NEXT_PUBLIC_STRIPE_PAYMENT_LINK`
+used as-is — do NOT construct URLs from a product ID, do NOT prepend any base URL,
+do NOT wrap it in an embed iframe. The link opens Stripe's hosted checkout directly.
 
 After creating all files:
 1. Run: npm install

@@ -1,114 +1,123 @@
-import { NextRequest, NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
 import { z } from "zod";
-import { readPaidFromRequest, readSessionFromRequest } from "@/lib/auth";
-import {
-  createScan,
-  getRepositoryByIdForUser,
-  listFindingsForRepo,
-  listScansForRepo
-} from "@/lib/database";
-import { executeScanJob } from "@/lib/scan-runner";
-import { enqueueScanJob } from "@/lib/queue";
 
-const createScanSchema = z.object({
-  repoId: z.number().int().positive(),
-  type: z.enum(["full-history", "push"]).default("full-history"),
-  commitShas: z.array(z.string().min(7)).optional()
+import { authOptions } from "@/lib/auth";
+import { hasActiveSubscription } from "@/lib/database";
+import { enqueueScanJob } from "@/lib/queue";
+import { PAID_ACCESS_COOKIE, PAID_ACCESS_MAX_AGE_SECONDS } from "@/lib/paywall";
+import { runScanJob } from "@/lib/scan-service";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const scanRequestSchema = z.object({
+  repo: z.object({
+    id: z.number().int(),
+    owner: z.string().min(1),
+    name: z.string().min(1),
+    fullName: z.string().min(1),
+    defaultBranch: z.string().nullable(),
+    private: z.boolean(),
+  }),
+  maxCommits: z.number().int().min(1).max(180).optional(),
 });
 
-function unauthorized(message: string) {
-  return NextResponse.json({ error: message }, { status: 401 });
-}
-
-export async function GET(request: NextRequest) {
-  const session = readSessionFromRequest(request);
+export async function POST(request: Request) {
+  const session = await getServerSession(authOptions);
   if (!session) {
-    return unauthorized("Sign in required");
-  }
-
-  const repoId = Number(request.nextUrl.searchParams.get("repoId"));
-  if (!Number.isFinite(repoId)) {
-    return NextResponse.json({ error: "repoId query parameter is required." }, { status: 400 });
-  }
-
-  const repo = await getRepositoryByIdForUser(repoId, session.userId);
-  if (!repo) {
-    return NextResponse.json({ error: "Repository not found" }, { status: 404 });
-  }
-
-  const [scans, findings] = await Promise.all([
-    listScansForRepo(repoId, 20),
-    listFindingsForRepo(repoId, 500)
-  ]);
-
-  return NextResponse.json({ scans, findings });
-}
-
-export async function POST(request: NextRequest) {
-  const session = readSessionFromRequest(request);
-  if (!session) {
-    return unauthorized("Sign in required");
-  }
-
-  const paid = readPaidFromRequest(request);
-  if (!paid || paid.userId !== session.userId) {
     return NextResponse.json(
-      { error: "Paid access is required before starting scans." },
-      { status: 402 }
+      {
+        message: "Unauthorized. Sign in with GitHub first.",
+      },
+      { status: 401 },
     );
   }
 
-  const body = await request.json().catch(() => null);
-  const parsed = createScanSchema.safeParse(body);
-
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid scan request payload." }, { status: 400 });
+  if (!session.githubAccessToken) {
+    return NextResponse.json(
+      {
+        message: "GitHub access token missing. Reconnect OAuth and retry.",
+      },
+      { status: 400 },
+    );
   }
 
-  const repo = await getRepositoryByIdForUser(parsed.data.repoId, session.userId);
-  if (!repo) {
-    return NextResponse.json({ error: "Repository not found" }, { status: 404 });
-  }
+  const cookieStore = await cookies();
+  const hasCookieAccess = cookieStore.get(PAID_ACCESS_COOKIE)?.value === "1";
 
-  const scan = await createScan({
-    repoId: parsed.data.repoId,
-    mode: parsed.data.type,
-    triggeredBy: `user:${session.githubLogin}`
-  });
+  if (!hasCookieAccess) {
+    const paid = session.user?.email ? await hasActiveSubscription(session.user.email) : false;
 
-  const scanJob =
-    parsed.data.type === "full-history"
-      ? {
-          type: "full-history" as const,
-          repoId: parsed.data.repoId,
-          triggeredBy: `user:${session.githubLogin}`,
-          scanId: Number(scan.id)
-        }
-      : {
-          type: "push" as const,
-          repoId: parsed.data.repoId,
-          commitShas: parsed.data.commitShas || [],
-          triggeredBy: `user:${session.githubLogin}`,
-          scanId: Number(scan.id)
-        };
+    if (!paid) {
+      return NextResponse.json(
+        {
+          message: "Scanner is behind a paywall. Complete checkout and verify purchase.",
+        },
+        { status: 402 },
+      );
+    }
 
-  const queuedJob = await enqueueScanJob(scanJob);
-
-  if (queuedJob) {
-    return NextResponse.json({
-      ok: true,
-      mode: "queued",
-      scanId: Number(scan.id),
-      queueId: queuedJob.id
+    cookieStore.set(PAID_ACCESS_COOKIE, "1", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: PAID_ACCESS_MAX_AGE_SECONDS,
     });
   }
 
-  const result = await executeScanJob(scanJob);
+  let payload: z.infer<typeof scanRequestSchema>;
+  try {
+    payload = scanRequestSchema.parse(await request.json());
+  } catch {
+    return NextResponse.json(
+      {
+        message: "Invalid scan payload.",
+      },
+      { status: 400 },
+    );
+  }
 
-  return NextResponse.json({
-    ok: true,
-    mode: "inline",
-    scanId: Number(scan.id),
-    result
-  });
+  const jobPayload = {
+    repo: payload.repo,
+    accessToken: session.githubAccessToken,
+    triggeredBy: "manual" as const,
+    maxCommits: payload.maxCommits,
+  };
+
+  try {
+    const queuedJob = await enqueueScanJob(jobPayload);
+
+    if (queuedJob) {
+      return NextResponse.json({
+        queued: true,
+        jobId: String(queuedJob.id),
+        message: "Scan queued successfully.",
+      });
+    }
+
+    const result = await runScanJob(jobPayload);
+
+    return NextResponse.json({
+      queued: false,
+      message: "Scan completed.",
+      result: {
+        scanId: result.scanId,
+        findingCount: result.findingsFound,
+        commitsScanned: result.commitsScanned,
+      },
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Unexpected scanner error";
+
+    return NextResponse.json(
+      {
+        queued: false,
+        message: detail,
+      },
+      { status: 500 },
+    );
+  }
 }

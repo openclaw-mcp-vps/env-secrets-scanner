@@ -1,73 +1,160 @@
-import { NextRequest, NextResponse } from "next/server";
-import { createScan, getRepositoryByFullName } from "@/lib/database";
-import { verifyGitHubWebhookSignature, type GitHubPushEventPayload } from "@/lib/github";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { recordWebhookDelivery, upsertRepository } from "@/lib/database";
+import { verifyGitHubWebhookSignature } from "@/lib/github";
 import { enqueueScanJob } from "@/lib/queue";
-import { executeScanJob } from "@/lib/scan-runner";
+import { runScanJob } from "@/lib/scan-service";
 
-export async function POST(request: NextRequest) {
-  const rawBody = await request.text();
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const pushPayloadSchema = z.object({
+  repository: z.object({
+    id: z.number().int(),
+    name: z.string().min(1),
+    full_name: z.string().min(1),
+    private: z.boolean(),
+    default_branch: z.string().optional().nullable(),
+    owner: z.object({
+      name: z.string().optional(),
+      login: z.string().optional(),
+    }),
+  }),
+  commits: z.array(
+    z.object({
+      id: z.string().min(1),
+    }),
+  ),
+});
+
+export async function POST(request: Request) {
   const signatureHeader = request.headers.get("x-hub-signature-256");
-  const eventName = request.headers.get("x-github-event");
+  const eventType = request.headers.get("x-github-event") ?? "unknown";
+  const deliveryId = request.headers.get("x-github-delivery") ?? undefined;
+  const secret = process.env.GITHUB_WEBHOOK_SECRET;
 
-  const webhookSecret =
-    process.env.GITHUB_WEBHOOK_SECRET ||
-    process.env.AUTH_SECRET ||
-    "dev-webhook-secret-change-me";
+  const rawBody = await request.text();
 
-  const verified = verifyGitHubWebhookSignature({
+  if (!secret) {
+    return NextResponse.json(
+      {
+        status: "error",
+        message: "GITHUB_WEBHOOK_SECRET is missing.",
+      },
+      { status: 500 },
+    );
+  }
+
+  const validSignature = verifyGitHubWebhookSignature({
+    payload: rawBody,
     signatureHeader,
-    rawBody,
-    secret: webhookSecret
+    secret,
   });
 
-  if (!verified) {
-    return NextResponse.json({ error: "Invalid webhook signature" }, { status: 401 });
+  if (!validSignature) {
+    return NextResponse.json(
+      {
+        status: "error",
+        message: "Webhook signature verification failed.",
+      },
+      { status: 401 },
+    );
   }
 
-  if (eventName === "ping") {
-    return NextResponse.json({ ok: true, event: "ping" });
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return NextResponse.json(
+      {
+        status: "error",
+        message: "Invalid JSON payload.",
+      },
+      { status: 400 },
+    );
   }
 
-  if (eventName !== "push") {
-    return NextResponse.json({ ok: true, ignored: eventName || "unknown" });
-  }
-
-  const payload = JSON.parse(rawBody) as GitHubPushEventPayload;
-
-  const connectedRepo = await getRepositoryByFullName(payload.repository.full_name);
-  if (!connectedRepo) {
-    return NextResponse.json({ ok: true, ignored: "repo_not_connected" });
-  }
-
-  const commitShas = payload.commits.map((commit) => commit.id).filter(Boolean);
-  if (commitShas.length === 0) {
-    return NextResponse.json({ ok: true, ignored: "no_commits" });
-  }
-
-  const scan = await createScan({
-    repoId: Number(connectedRepo.id),
-    mode: "push",
-    triggeredBy: "webhook:github"
+  await recordWebhookDelivery({
+    provider: "github",
+    eventType,
+    payload,
+    deliveryId,
   });
 
-  const job = {
-    type: "push" as const,
-    repoId: Number(connectedRepo.id),
-    commitShas,
-    triggeredBy: "webhook:github",
-    scanId: Number(scan.id)
+  if (eventType === "ping") {
+    return NextResponse.json({
+      status: "ok",
+      message: "GitHub webhook ping acknowledged.",
+    });
+  }
+
+  if (eventType !== "push") {
+    return NextResponse.json({
+      status: "ignored",
+      message: `Event ${eventType} is not processed by scanner.`,
+    });
+  }
+
+  const parsed = pushPayloadSchema.safeParse(payload);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        status: "error",
+        message: "Unsupported push payload format.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const repo = {
+    id: parsed.data.repository.id,
+    owner:
+      parsed.data.repository.owner.login ??
+      parsed.data.repository.owner.name ??
+      parsed.data.repository.full_name.split("/")[0],
+    name: parsed.data.repository.name,
+    fullName: parsed.data.repository.full_name,
+    defaultBranch: parsed.data.repository.default_branch ?? null,
+    private: parsed.data.repository.private,
   };
 
-  const queuedJob = await enqueueScanJob(job);
+  await upsertRepository(repo);
 
-  if (!queuedJob) {
-    await executeScanJob(job);
+  const watchdogToken = process.env.GITHUB_WATCHDOG_TOKEN;
+  if (!watchdogToken) {
+    return NextResponse.json({
+      status: "accepted",
+      message: "Webhook stored. Set GITHUB_WATCHDOG_TOKEN to enable push scanning.",
+    });
   }
 
+  const commitShas = parsed.data.commits.map((commit) => commit.id);
+  const jobPayload = {
+    repo,
+    accessToken: watchdogToken,
+    triggeredBy: "webhook" as const,
+    commitShas,
+    maxCommits: Math.max(commitShas.length, 1),
+  };
+
+  const queuedJob = await enqueueScanJob(jobPayload);
+  if (queuedJob) {
+    return NextResponse.json({
+      status: "queued",
+      jobId: String(queuedJob.id),
+      message: `Queued webhook scan for ${repo.fullName}.`,
+    });
+  }
+
+  const result = await runScanJob(jobPayload);
+
   return NextResponse.json({
-    ok: true,
-    repo: payload.repository.full_name,
-    commits: commitShas.length,
-    mode: queuedJob ? "queued" : "inline"
+    status: "completed",
+    result: {
+      scanId: result.scanId,
+      commitsScanned: result.commitsScanned,
+      findingsFound: result.findingsFound,
+    },
   });
 }

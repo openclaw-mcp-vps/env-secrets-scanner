@@ -1,73 +1,76 @@
 import type { Metadata } from "next";
-import Script from "next/script";
-import { IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
+import { IBM_Plex_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 
-const ibmPlexSans = IBM_Plex_Sans({
+const headingFont = Space_Grotesk({
   subsets: ["latin"],
+  variable: "--font-heading",
   weight: ["400", "500", "600", "700"],
-  variable: "--font-sans"
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const monoFont = IBM_Plex_Mono({
   subsets: ["latin"],
-  weight: ["400", "500", "700"],
-  variable: "--font-mono"
+  variable: "--font-mono",
+  weight: ["400", "500"],
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"),
-  title: "Env Secrets Scanner | Git history + webhook secret detection",
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
+  title: {
+    default: "Env Secrets Scanner",
+    template: "%s | Env Secrets Scanner",
+  },
   description:
-    "Scan every commit in your GitHub repository for exposed keys and credentials, then get remediation steps with live push monitoring.",
+    "One-click GitHub secret scanning for solo builders. Detect leaked API keys in commit history, monitor new pushes, and get clean remediation guidance.",
+  applicationName: "Env Secrets Scanner",
   keywords: [
-    "secrets scanner",
-    "github security",
-    "api key leak detection",
-    "repository secret audit",
-    "devops security"
+    "GitHub secret scanner",
+    "API key leak detection",
+    "commit history security",
+    "security audit",
+    "indie hacker security",
   ],
   openGraph: {
     title: "Env Secrets Scanner",
     description:
-      "One-click GitHub scan for exposed API keys, cloud credentials, and private tokens across history + new commits.",
+      "Scan your repositories for exposed AWS, Stripe, OpenAI, and other credentials across full commit history with actionable remediation.",
+    type: "website",
     url: "/",
     siteName: "Env Secrets Scanner",
     images: [
       {
-        url: "/og-image.svg",
+        url: "/og-card.svg",
         width: 1200,
         height: 630,
-        alt: "Env Secrets Scanner dashboard preview"
-      }
+        alt: "Env Secrets Scanner dashboard preview",
+      },
     ],
-    type: "website"
   },
   twitter: {
     card: "summary_large_image",
     title: "Env Secrets Scanner",
     description:
-      "Hosted secret leak scanning with remediation tracking and live GitHub webhook monitoring.",
-    images: ["/og-image.svg"]
+      "Hosted secret scanning for GitHub repos. Full history + push watchdog + remediation guidance.",
+    images: ["/og-card.svg"],
   },
   robots: {
     index: true,
-    follow: true
+    follow: true,
   },
-  icons: {
-    icon: "/favicon.svg"
-  }
 };
 
 export default function RootLayout({
-  children
+  children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${ibmPlexSans.variable} ${jetbrainsMono.variable}`}>
-      <body className="bg-[#0d1117] text-slate-100 antialiased">{children}</body>
-      <Script src="https://app.lemonsqueezy.com/js/lemon.js" strategy="afterInteractive" />
+    <html
+      lang="en"
+      className={`${headingFont.variable} ${monoFont.variable} dark`}
+      suppressHydrationWarning
+    >
+      <body>{children}</body>
     </html>
   );
 }

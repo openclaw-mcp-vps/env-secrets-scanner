@@ -1,324 +1,177 @@
-import crypto from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import { Octokit } from "@octokit/rest";
 
-const GITHUB_API_VERSION = "2022-11-28";
-
-export type GitHubAuthUser = {
-  id: number;
-  login: string;
-  name: string | null;
-  avatarUrl: string | null;
-  email: string;
-};
-
-export type GitHubRepoSummary = {
+export type GitHubRepository = {
   id: number;
   owner: string;
   name: string;
   fullName: string;
+  defaultBranch: string | null;
   private: boolean;
-  defaultBranch: string;
-  htmlUrl: string;
 };
 
-export type CommitPatchFile = {
-  filename: string;
-  status?: string;
-  patch?: string;
-};
-
-export type CommitScanData = {
+export type GitHubCommitSummary = {
   sha: string;
   htmlUrl: string;
-  files: CommitPatchFile[];
 };
 
-function getClientId() {
-  const value = process.env.GITHUB_CLIENT_ID;
-  if (!value) {
-    throw new Error("Missing GITHUB_CLIENT_ID environment variable.");
-  }
-  return value;
-}
+export type CommitFileSnapshot = {
+  filePath: string;
+  content: string;
+  commitSha: string;
+  commitUrl: string;
+};
 
-function getClientSecret() {
-  const value = process.env.GITHUB_CLIENT_SECRET;
-  if (!value) {
-    throw new Error("Missing GITHUB_CLIENT_SECRET environment variable.");
-  }
-  return value;
-}
-
-export function createGitHubClient(accessToken: string) {
+function getClient(accessToken: string): Octokit {
   return new Octokit({
     auth: accessToken,
-    userAgent: "env-secrets-scanner/1.0.0"
   });
 }
 
-export function buildGitHubAuthorizeUrl(state: string) {
-  const params = new URLSearchParams({
-    client_id: getClientId(),
-    redirect_uri: `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/auth/github`,
-    scope: "repo,read:user,user:email,admin:repo_hook",
-    state,
-    allow_signup: "true"
-  });
-
-  return `https://github.com/login/oauth/authorize?${params.toString()}`;
-}
-
-export async function exchangeCodeForAccessToken(code: string) {
-  const response = await fetch("https://github.com/login/oauth/access_token", {
-    method: "POST",
+async function fetchRawFile(rawUrl: string, accessToken: string): Promise<string | null> {
+  const response = await fetch(rawUrl, {
     headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json"
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/vnd.github.v3.raw",
     },
-    body: JSON.stringify({
-      client_id: getClientId(),
-      client_secret: getClientSecret(),
-      code
-    })
+    cache: "no-store",
   });
 
   if (!response.ok) {
-    throw new Error(`GitHub token exchange failed with ${response.status}.`);
+    return null;
   }
 
-  const data = (await response.json()) as {
-    access_token?: string;
-    error?: string;
-    error_description?: string;
-  };
-
-  if (!data.access_token) {
-    throw new Error(data.error_description || data.error || "Missing access token.");
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/octet-stream")) {
+    return null;
   }
 
-  return data.access_token;
+  return response.text();
 }
 
-export async function fetchGitHubUser(accessToken: string): Promise<GitHubAuthUser> {
-  const octokit = createGitHubClient(accessToken);
-  const userResponse = await octokit.request("GET /user", {
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
+export async function listUserRepositories(
+  accessToken: string,
+  limit = 24,
+): Promise<GitHubRepository[]> {
+  const octokit = getClient(accessToken);
+
+  const response = await octokit.repos.listForAuthenticatedUser({
+    sort: "pushed",
+    per_page: Math.min(limit, 100),
+    affiliation: "owner,collaborator",
   });
 
-  const profile = userResponse.data;
-  let email = profile.email ?? "";
-
-  if (!email) {
-    const emailResponse = await octokit.request("GET /user/emails", {
-      headers: {
-        "X-GitHub-Api-Version": GITHUB_API_VERSION
-      }
-    });
-
-    const primary = emailResponse.data.find((entry) => entry.primary && entry.verified);
-    email = primary?.email || emailResponse.data[0]?.email || `${profile.login}@users.noreply.github.com`;
-  }
-
-  return {
-    id: profile.id,
-    login: profile.login,
-    name: profile.name,
-    avatarUrl: profile.avatar_url,
-    email
-  };
+  return response.data.slice(0, limit).map((repository) => ({
+    id: repository.id,
+    owner: repository.owner?.login ?? "unknown",
+    name: repository.name,
+    fullName: repository.full_name,
+    defaultBranch: repository.default_branch,
+    private: repository.private,
+  }));
 }
 
-export async function listAccessibleRepos(accessToken: string) {
-  const octokit = createGitHubClient(accessToken);
-  const repos = await octokit.paginate(octokit.repos.listForAuthenticatedUser, {
-    per_page: 100,
-    sort: "updated",
-    affiliation: "owner,collaborator,organization_member",
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
-  });
-
-  return repos.map((repo) =>
-    ({
-      id: repo.id,
-      owner: repo.owner?.login || "",
-      name: repo.name,
-      fullName: repo.full_name,
-      private: repo.private,
-      defaultBranch: repo.default_branch,
-      htmlUrl: repo.html_url
-    }) satisfies GitHubRepoSummary
-  );
-}
-
-export async function getRepoByFullName(accessToken: string, fullName: string) {
-  const [owner, repo] = fullName.split("/");
-
-  if (!owner || !repo) {
-    throw new Error("Repository must use owner/name format.");
-  }
-
-  const octokit = createGitHubClient(accessToken);
-  const response = await octokit.repos.get({
-    owner,
-    repo,
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
-  });
-
-  return response.data;
-}
-
-export async function ensureRepositoryWebhook(input: {
+export async function listRecentCommits(args: {
   accessToken: string;
   owner: string;
   repo: string;
-  callbackUrl: string;
-  secret: string;
-}) {
-  const octokit = createGitHubClient(input.accessToken);
-  const hooks = await octokit.paginate(octokit.repos.listWebhooks, {
-    owner: input.owner,
-    repo: input.repo,
-    per_page: 100,
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
+  limit: number;
+}): Promise<GitHubCommitSummary[]> {
+  const octokit = getClient(args.accessToken);
+
+  const response = await octokit.repos.listCommits({
+    owner: args.owner,
+    repo: args.repo,
+    per_page: Math.min(args.limit, 100),
   });
 
-  const existing = hooks.find(
-    (hook) =>
-      hook.config?.url === input.callbackUrl &&
-      Array.isArray(hook.events) &&
-      hook.events.includes("push")
-  );
-
-  if (existing) {
-    return existing.id;
-  }
-
-  const created = await octokit.repos.createWebhook({
-    owner: input.owner,
-    repo: input.repo,
-    name: "web",
-    active: true,
-    events: ["push"],
-    config: {
-      url: input.callbackUrl,
-      content_type: "json",
-      insecure_ssl: "0",
-      secret: input.secret
-    },
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
-  });
-
-  return created.data.id;
+  return response.data.map((commit) => ({
+    sha: commit.sha,
+    htmlUrl: commit.html_url,
+  }));
 }
 
-export function verifyGitHubWebhookSignature(input: {
-  signatureHeader: string | null;
-  rawBody: string;
-  secret: string;
-}) {
-  if (!input.signatureHeader || !input.signatureHeader.startsWith("sha256=")) {
-    return false;
-  }
-
-  const digest = crypto
-    .createHmac("sha256", input.secret)
-    .update(input.rawBody)
-    .digest("hex");
-  const expected = `sha256=${digest}`;
-
-  if (expected.length !== input.signatureHeader.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(
-    Buffer.from(expected, "utf8"),
-    Buffer.from(input.signatureHeader, "utf8")
-  );
-}
-
-export async function listCommitShas(input: {
+export async function fetchCommitFileSnapshots(args: {
   accessToken: string;
   owner: string;
   repo: string;
-  branch: string;
-  maxCommits?: number;
-}) {
-  const octokit = createGitHubClient(input.accessToken);
-  const maxCommits = input.maxCommits ?? 500;
+  commitSha: string;
+  commitUrl?: string;
+  maxFiles?: number;
+}): Promise<CommitFileSnapshot[]> {
+  const octokit = getClient(args.accessToken);
 
-  const commits = await octokit.paginate(
-    octokit.repos.listCommits,
-    {
-      owner: input.owner,
-      repo: input.repo,
-      sha: input.branch,
-      per_page: 100,
-      headers: {
-        "X-GitHub-Api-Version": GITHUB_API_VERSION
-      }
-    },
-    (response, done) => {
-      if (response.data.length === 0) {
-        done();
-      }
-
-      return response.data;
-    }
-  );
-
-  return commits.slice(0, maxCommits).map((commit) => commit.sha);
-}
-
-export async function getCommitScanData(input: {
-  accessToken: string;
-  owner: string;
-  repo: string;
-  sha: string;
-}): Promise<CommitScanData> {
-  const octokit = createGitHubClient(input.accessToken);
   const response = await octokit.repos.getCommit({
-    owner: input.owner,
-    repo: input.repo,
-    ref: input.sha,
-    headers: {
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    }
+    owner: args.owner,
+    repo: args.repo,
+    ref: args.commitSha,
   });
 
-  return {
-    sha: response.data.sha,
-    htmlUrl: response.data.html_url,
-    files:
-      response.data.files?.map((file) => ({
-        filename: file.filename,
-        status: file.status,
-        patch: file.patch
-      })) || []
-  };
+  const commitUrl = args.commitUrl ?? response.data.html_url;
+  const files = (response.data.files ?? []).slice(0, args.maxFiles ?? 40);
+  const snapshots: CommitFileSnapshot[] = [];
+
+  for (const file of files) {
+    if (file.status === "removed") {
+      continue;
+    }
+
+    if (!file.filename) {
+      continue;
+    }
+
+    if ((file.changes ?? 0) > 1000) {
+      continue;
+    }
+
+    let content: string | null = null;
+
+    if (file.raw_url) {
+      content = await fetchRawFile(file.raw_url, args.accessToken);
+    }
+
+    if (!content && file.patch) {
+      content = file.patch;
+    }
+
+    if (!content) {
+      continue;
+    }
+
+    snapshots.push({
+      filePath: file.filename,
+      content,
+      commitSha: args.commitSha,
+      commitUrl,
+    });
+  }
+
+  return snapshots;
 }
 
-export type GitHubPushEventPayload = {
-  ref: string;
-  repository: {
-    full_name: string;
-    default_branch: string;
-    name: string;
-    owner: {
-      name?: string;
-      login?: string;
-    };
-  };
-  commits: Array<{
-    id: string;
-  }>;
-};
+export function verifyGitHubWebhookSignature(args: {
+  payload: string;
+  signatureHeader: string | null;
+  secret: string;
+}): boolean {
+  if (!args.signatureHeader?.startsWith("sha256=")) {
+    return false;
+  }
+
+  const incomingSignatureHex = args.signatureHeader.replace("sha256=", "");
+  const expectedDigest = createHmac("sha256", args.secret).update(args.payload).digest("hex");
+
+  try {
+    const incoming = Buffer.from(incomingSignatureHex, "hex");
+    const expected = Buffer.from(expectedDigest, "hex");
+
+    if (incoming.length !== expected.length) {
+      return false;
+    }
+
+    return timingSafeEqual(incoming, expected);
+  } catch {
+    return false;
+  }
+}

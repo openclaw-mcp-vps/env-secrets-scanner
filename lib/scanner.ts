@@ -1,266 +1,262 @@
-import crypto from "node:crypto";
-import { shortenSecret } from "@/lib/utils";
+import { createHash } from "node:crypto";
 
-type SecretSeverity = "critical" | "high" | "medium";
-
-export type ScannerFinding = {
-  secretType: string;
-  severity: SecretSeverity;
-  valuePreview: string;
-  fingerprint: string;
-  filePath: string | null;
-  commitSha: string | null;
-  commitUrl: string | null;
-  lineNumber: number | null;
-  remediation: string;
-  verificationState: "unverified" | "likely_live" | "likely_invalid";
-};
+export type Severity = "critical" | "high" | "medium";
 
 type SecretPattern = {
-  id: string;
-  label: string;
-  severity: SecretSeverity;
+  type: string;
+  severity: Severity;
   regex: RegExp;
   remediation: string;
-  extract?: (match: RegExpExecArray) => string;
+};
+
+export type ScannerFinding = {
+  fingerprint: string;
+  secretType: string;
+  severity: Severity;
+  filePath: string;
+  lineNumber: number;
+  commitSha: string;
+  commitUrl: string;
+  valuePreview: string;
+  entropy: number;
+  remediation: string;
+  sourceSnippet: string;
+};
+
+type FileSnapshot = {
+  filePath: string;
+  content: string;
+  commitSha: string;
+  commitUrl: string;
 };
 
 const SECRET_PATTERNS: SecretPattern[] = [
   {
-    id: "aws-access-key-id",
-    label: "AWS Access Key ID",
+    type: "AWS Access Key",
     severity: "critical",
-    regex: /\b(AKIA|ASIA)[0-9A-Z]{16}\b/g,
+    regex: /\bAKIA[0-9A-Z]{16}\b/g,
     remediation:
-      "Disable this key in AWS IAM immediately, rotate credentials, and move access to environment variables or IAM roles."
+      "Deactivate this IAM access key immediately, create a replacement key with least privilege, and migrate workloads to the new credential.",
   },
   {
-    id: "aws-secret-access-key",
-    label: "AWS Secret Access Key",
+    type: "AWS Secret Access Key",
     severity: "critical",
-    regex:
-      /aws(.{0,30})?(secret|access)?.{0,30}[=:]\s*["']?([A-Za-z0-9\/+=]{40})["']?/gi,
-    extract: (match) => match[3] || match[0],
+    regex: /(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?/g,
     remediation:
-      "Rotate the AWS secret in IAM, invalidate old credentials, and keep secrets in AWS Secrets Manager or parameter store."
+      "Rotate the AWS secret access key, then purge the leaked value from commit history and move credentials to a secrets manager.",
   },
   {
-    id: "stripe-live-secret",
-    label: "Stripe Live Secret Key",
+    type: "Stripe Secret Key",
     severity: "critical",
-    regex: /\b(sk_live_[0-9a-zA-Z]{24,})\b/g,
-    extract: (match) => match[1] || match[0],
+    regex: /\bsk_(?:live|test)_[0-9a-zA-Z]{20,}\b/g,
     remediation:
-      "Roll the leaked Stripe key in the Stripe dashboard and migrate code to fetch keys from secure server-side environment variables."
+      "Roll the Stripe secret key in Dashboard > Developers > API keys and reconfigure all server environments with the new key.",
   },
   {
-    id: "openai-api-key",
-    label: "OpenAI API Key",
+    type: "OpenAI API Key",
+    severity: "critical",
+    regex: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g,
+    remediation:
+      "Revoke the exposed OpenAI key and generate a new one with scope-limited project permissions.",
+  },
+  {
+    type: "GitHub Personal Access Token",
+    severity: "critical",
+    regex: /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82,})\b/g,
+    remediation:
+      "Revoke the exposed token in GitHub settings and replace with a new fine-grained token bound to minimal repo scopes.",
+  },
+  {
+    type: "Slack Bot/User Token",
     severity: "high",
-    regex: /\b(sk-(?:proj-)?[A-Za-z0-9_-]{20,})\b/g,
-    extract: (match) => match[1] || match[0],
+    regex: /\bxox(?:b|p|a|s|r)-[A-Za-z0-9-]{10,48}\b/g,
     remediation:
-      "Revoke this API key from the OpenAI dashboard, create a new scoped key, and load it only on the server at runtime."
+      "Rotate the Slack token from the app configuration and audit channel/member access for misuse.",
   },
   {
-    id: "github-token",
-    label: "GitHub Personal Access Token",
+    type: "Google API Key",
     severity: "high",
-    regex: /\b(gh[pousr]_[A-Za-z0-9]{30,})\b/g,
-    extract: (match) => match[1] || match[0],
+    regex: /\bAIza[0-9A-Za-z\-_]{35}\b/g,
     remediation:
-      "Revoke the leaked token in GitHub settings, replace with a fine-grained token, and remove it from code history."
+      "Restrict and rotate the Google API key, then enforce referrer/IP restrictions from Google Cloud Console.",
   },
   {
-    id: "slack-token",
-    label: "Slack Token",
-    severity: "high",
-    regex: /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
-    extract: (match) => match[1] || match[0],
-    remediation:
-      "Regenerate the Slack token in your app config and store it in a secret manager, never inside repository files."
-  },
-  {
-    id: "google-api-key",
-    label: "Google API Key",
-    severity: "medium",
-    regex: /\b(AIza[0-9A-Za-z\-_]{35})\b/g,
-    extract: (match) => match[1] || match[0],
-    remediation:
-      "Restrict this key by referrer/IP and API scope in Google Cloud, rotate it, and remove hardcoded usage in source files."
-  },
-  {
-    id: "private-key",
-    label: "Private Key Block",
+    type: "Private Key Block",
     severity: "critical",
-    regex: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g,
+    regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
     remediation:
-      "Treat this private key as compromised, replace key pairs immediately, and keep private keys out of git history."
-  }
+      "Assume this private key is compromised, generate a replacement keypair, and invalidate the old public key wherever it is trusted.",
+  },
 ];
 
-function getExternalValidatorUrl() {
-  const value = process.env.SECRET_VALIDATOR_URL;
-  if (!value) {
-    return null;
+const TOKEN_CANDIDATE_REGEX = /\b[A-Za-z0-9_\-\/=+]{20,}\b/g;
+
+function shannonEntropy(value: string): number {
+  if (value.length === 0) {
+    return 0;
   }
 
-  try {
-    return new URL(value).toString();
-  } catch {
-    return null;
-  }
-}
-
-function hashFingerprint(input: string) {
-  return crypto.createHash("sha256").update(input).digest("hex");
-}
-
-function parseAddedLines(patch: string) {
-  const lines = patch.split("\n");
-  const addedLines: Array<{ content: string; lineNumber: number | null }> = [];
-
-  let newLine: number | null = null;
-
-  for (const line of lines) {
-    if (line.startsWith("@@")) {
-      const match = line.match(/\+(\d+)(?:,\d+)?/);
-      newLine = match ? Number(match[1]) : null;
-      continue;
-    }
-
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      addedLines.push({
-        content: line.slice(1),
-        lineNumber: newLine
-      });
-      if (newLine !== null) {
-        newLine += 1;
-      }
-      continue;
-    }
-
-    if (line.startsWith("-") && !line.startsWith("---")) {
-      continue;
-    }
-
-    if (newLine !== null) {
-      newLine += 1;
-    }
+  const frequency = new Map<string, number>();
+  for (const character of value) {
+    frequency.set(character, (frequency.get(character) ?? 0) + 1);
   }
 
-  return addedLines;
+  let entropy = 0;
+  for (const count of frequency.values()) {
+    const probability = count / value.length;
+    entropy -= probability * Math.log2(probability);
+  }
+
+  return entropy;
 }
 
-async function verifyCandidateWithExternalApi(input: {
-  secretValue: string;
+function maskValue(value: string): string {
+  if (value.length <= 10) {
+    return "*".repeat(value.length);
+  }
+
+  return `${value.slice(0, 4)}...${value.slice(-4)}`;
+}
+
+function severityFromEntropy(entropy: number): Severity {
+  if (entropy >= 4.7) {
+    return "critical";
+  }
+  if (entropy >= 4.3) {
+    return "high";
+  }
+  return "medium";
+}
+
+function buildFingerprint(args: {
   secretType: string;
-}) {
-  const validatorUrl = getExternalValidatorUrl();
-
-  if (!validatorUrl) {
-    return "unverified" as const;
-  }
-
-  try {
-    const response = await fetch(validatorUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: process.env.SECRET_VALIDATOR_TOKEN
-          ? `Bearer ${process.env.SECRET_VALIDATOR_TOKEN}`
-          : ""
-      },
-      body: JSON.stringify({
-        secretType: input.secretType,
-        candidate: input.secretValue
-      })
-    });
-
-    if (!response.ok) {
-      return "unverified" as const;
-    }
-
-    const data = (await response.json()) as { state?: string };
-
-    if (data.state === "likely_live" || data.state === "likely_invalid") {
-      return data.state;
-    }
-
-    return "unverified" as const;
-  } catch {
-    return "unverified" as const;
-  }
+  filePath: string;
+  lineNumber: number;
+  value: string;
+}): string {
+  return createHash("sha256")
+    .update(`${args.secretType}:${args.filePath}:${args.lineNumber}:${args.value}`)
+    .digest("hex");
 }
 
-export async function scanCommitDiff(input: {
-  commitSha: string;
-  commitUrl: string;
-  files: Array<{ filename: string; patch?: string }>;
-}) {
+function looksLikeNoiseToken(token: string): boolean {
+  const lowered = token.toLowerCase();
+  const denyFragments = ["example", "localhost", "placeholder", "sample", "dummy"];
+  return denyFragments.some((fragment) => lowered.includes(fragment));
+}
+
+export function scanFileSnapshot(snapshot: FileSnapshot): ScannerFinding[] {
   const findings: ScannerFinding[] = [];
+  const dedupe = new Set<string>();
+  const lines = snapshot.content.split(/\r?\n/);
 
-  for (const file of input.files) {
-    if (!file.patch) {
-      continue;
-    }
+  lines.forEach((line, index) => {
+    const lineNumber = index + 1;
+    const matchedValues = new Set<string>();
 
-    const lines = parseAddedLines(file.patch);
+    for (const pattern of SECRET_PATTERNS) {
+      const regex = new RegExp(pattern.regex.source, pattern.regex.flags);
+      let match: RegExpExecArray | null = regex.exec(line);
 
-    for (const { content, lineNumber } of lines) {
-      for (const pattern of SECRET_PATTERNS) {
-        const regex = new RegExp(pattern.regex.source, pattern.regex.flags);
-        let match = regex.exec(content);
+      while (match) {
+        const fullMatch = match[0];
+        const extracted = match[1] ?? fullMatch;
+        const entropy = shannonEntropy(extracted);
+        const fingerprint = buildFingerprint({
+          secretType: pattern.type,
+          filePath: snapshot.filePath,
+          lineNumber,
+          value: extracted,
+        });
 
-        while (match) {
-          const secretValue = pattern.extract ? pattern.extract(match) : match[0];
-          const fingerprint = hashFingerprint(`${pattern.id}:${secretValue}`);
-          const verificationState = await verifyCandidateWithExternalApi({
-            secretValue,
-            secretType: pattern.id
-          });
+        matchedValues.add(extracted);
 
+        if (!dedupe.has(fingerprint)) {
+          dedupe.add(fingerprint);
           findings.push({
-            secretType: pattern.label,
-            severity: pattern.severity,
-            valuePreview: shortenSecret(secretValue),
             fingerprint,
-            filePath: file.filename,
-            commitSha: input.commitSha,
-            commitUrl: input.commitUrl,
+            secretType: pattern.type,
+            severity: pattern.severity,
+            filePath: snapshot.filePath,
             lineNumber,
+            commitSha: snapshot.commitSha,
+            commitUrl: snapshot.commitUrl,
+            valuePreview: maskValue(extracted),
+            entropy,
             remediation: pattern.remediation,
-            verificationState
+            sourceSnippet: line.trim(),
           });
-
-          match = regex.exec(content);
         }
+
+        match = regex.exec(line);
       }
     }
-  }
 
-  return dedupeFindings(findings);
+    const candidateMatches = line.match(TOKEN_CANDIDATE_REGEX) ?? [];
+    for (const token of candidateMatches) {
+      if (matchedValues.has(token)) {
+        continue;
+      }
+
+      if (looksLikeNoiseToken(token)) {
+        continue;
+      }
+
+      if (!/[A-Za-z]/.test(token) || !/[0-9]/.test(token)) {
+        continue;
+      }
+
+      const entropy = shannonEntropy(token);
+      if (entropy < 4.4) {
+        continue;
+      }
+
+      const fingerprint = buildFingerprint({
+        secretType: "High entropy credential candidate",
+        filePath: snapshot.filePath,
+        lineNumber,
+        value: token,
+      });
+
+      if (dedupe.has(fingerprint)) {
+        continue;
+      }
+
+      dedupe.add(fingerprint);
+      findings.push({
+        fingerprint,
+        secretType: "High entropy credential candidate",
+        severity: severityFromEntropy(entropy),
+        filePath: snapshot.filePath,
+        lineNumber,
+        commitSha: snapshot.commitSha,
+        commitUrl: snapshot.commitUrl,
+        valuePreview: maskValue(token),
+        entropy,
+        remediation:
+          "Treat this token as compromised until proven safe. Rotate if valid, then move secret handling to environment variables or a secrets manager.",
+        sourceSnippet: line.trim(),
+      });
+    }
+  });
+
+  return findings;
 }
 
-export function dedupeFindings(findings: ScannerFinding[]) {
+export function scanSnapshots(snapshots: FileSnapshot[]): ScannerFinding[] {
+  const findings: ScannerFinding[] = [];
   const seen = new Set<string>();
-  const unique: ScannerFinding[] = [];
 
-  for (const finding of findings) {
-    const key = [
-      finding.fingerprint,
-      finding.filePath ?? "",
-      finding.commitSha ?? "",
-      finding.lineNumber ?? ""
-    ].join(":");
-
-    if (seen.has(key)) {
-      continue;
+  for (const snapshot of snapshots) {
+    const snapshotFindings = scanFileSnapshot(snapshot);
+    for (const finding of snapshotFindings) {
+      if (seen.has(finding.fingerprint)) {
+        continue;
+      }
+      seen.add(finding.fingerprint);
+      findings.push(finding);
     }
-
-    seen.add(key);
-    unique.push(finding);
   }
 
-  return unique;
+  return findings;
 }

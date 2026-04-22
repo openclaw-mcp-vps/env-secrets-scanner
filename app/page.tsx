@@ -1,177 +1,152 @@
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, GitBranch, ShieldAlert, Zap } from "lucide-react";
-import { PricingTable } from "@/components/pricing-table";
-import { readSessionFromCookies } from "@/lib/auth";
-import { getCheckoutUrl } from "@/lib/billing";
+import { getServerSession } from "next-auth";
+import {
+  AlertOctagon,
+  ArrowRight,
+  BellRing,
+  FileSearch,
+  GitBranch,
+  ShieldCheck,
+} from "lucide-react";
 
-const faqItems = [
+import PricingTable from "@/components/PricingTable";
+import { authOptions } from "@/lib/auth";
+
+const FAQ_ITEMS = [
   {
-    question: "How is this different from running TruffleHog locally?",
+    question: "How does the scanner reduce false positives?",
     answer:
-      "TruffleHog is powerful but noisy and manual. Env Secrets Scanner adds persistent scans, cleaner triage, webhook-triggered checks on every push, and remediation status tracking in one dashboard."
+      "Every candidate token is scored by provider-specific regex confidence and Shannon entropy. Findings include source context and confidence level so you can quickly dismiss noise.",
   },
   {
-    question: "Do you scan the entire commit history?",
+    question: "Does it scan old commits too?",
     answer:
-      "Yes. Initial scans walk commit history on your default branch, inspect added lines in each diff, and store fingerprinted findings to prevent duplicate noise."
+      "Yes. Initial scans cover configurable commit depth, then webhook-triggered scans monitor new pushes so you catch fresh leaks before they spread.",
   },
   {
-    question: "Will this block my repository or commit flow?",
+    question: "What should I do after a key leak is detected?",
     answer:
-      "No. Scanning is read-only. We subscribe to push webhooks and process scans asynchronously so your normal Git workflow stays unchanged."
+      "The dashboard gives direct remediation steps: revoke key, rotate credential, scrub historical commits, and tighten secret management in CI and local env files.",
   },
   {
-    question: "Can I verify whether a leaked credential is still live?",
+    question: "Can I use hosted Stripe checkout directly?",
     answer:
-      "Yes. The scanner supports optional external verifier APIs so you can enrich findings with likely-live versus likely-invalid status when your security process needs it."
-  }
-];
-
-const problemPoints = [
-  "Secrets leak into commits during quick fixes, local testing, and rushed deploys.",
-  "CLI scanners produce long reports with duplicates and no prioritization.",
-  "Most teams never watch new commits after an initial audit."
-];
-
-const solutionPoints = [
-  "One-click repository onboarding with GitHub OAuth.",
-  "Full-history scanning for AWS keys, Stripe secrets, OpenAI keys, PATs, and more.",
-  "Push webhook watchdog catches leaks in new commits within minutes.",
-  "Every finding includes severity, file path, commit URL, and remediation guidance."
+      "Yes. Checkout uses your Stripe Payment Link URL directly, and successful purchases unlock scanner access through a secure dashboard cookie.",
+  },
 ];
 
 export default async function HomePage() {
-  const session = await readSessionFromCookies();
-  const checkoutUrl = getCheckoutUrl();
+  const session = await getServerSession(authOptions);
 
   return (
-    <main className="min-h-screen">
-      <section className="mx-auto w-full max-w-6xl px-6 pb-24 pt-16 md:pt-24">
-        <nav className="mb-12 flex items-center justify-between">
-          <div className="text-sm font-semibold uppercase tracking-[0.2em] text-cyan-300">
-            Env Secrets Scanner
-          </div>
-          <div className="flex items-center gap-3">
-            <a
-              href="#pricing"
-              className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
-            >
-              Pricing
-            </a>
-            {session ? (
-              <Link
-                href="/dashboard"
-                className="rounded-md bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
-              >
-                Open dashboard
-              </Link>
-            ) : (
-              <a
-                href="/api/auth/github"
-                className="rounded-md bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
-              >
-                Continue with GitHub
-              </a>
-            )}
-          </div>
-        </nav>
+    <main className="mx-auto w-full max-w-6xl px-4 pb-16 pt-8 sm:px-6 lg:px-8">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <Link href="/" className="text-sm font-semibold uppercase tracking-[0.22em] text-[var(--accent-strong)]">
+          Env Secrets Scanner
+        </Link>
 
-        <div className="grid gap-12 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
-          <div>
-            <p className="mb-5 inline-flex items-center gap-2 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-medium uppercase tracking-wide text-cyan-200">
-              <ShieldAlert className="h-4 w-4" />
-              Security-audit SaaS for indie teams
-            </p>
-            <h1 className="text-4xl font-semibold leading-tight text-slate-100 md:text-6xl md:leading-[1.1]">
-              Env Secrets Scanner
-              <br />
-              <span className="text-cyan-300">one-click leak detection for your Git history</span>
-            </h1>
-            <p className="mt-6 max-w-2xl text-lg text-slate-300">
-              Connect a GitHub repository, scan every commit for exposed API keys and service credentials, and keep a live watchdog on every new push.
-            </p>
-            <div className="mt-8 flex flex-wrap items-center gap-4">
-              <a
-                href={session ? "/dashboard" : "/api/auth/github"}
-                className="inline-flex items-center gap-2 rounded-md bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
-              >
-                {session ? "Go to dashboard" : "Connect GitHub and scan"}
-                <ArrowRight className="h-4 w-4" />
-              </a>
-              <a
-                href={checkoutUrl}
-                data-ls-modal="true"
-                className="inline-flex items-center rounded-md border border-slate-600 px-5 py-3 text-sm font-semibold text-slate-200 hover:bg-slate-800"
-              >
-                Start with paid plan
-              </a>
-            </div>
-            <p className="mt-4 text-sm text-slate-400">$19/repo/month or $99/org/month.</p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6 shadow-[0_0_0_1px_rgba(30,41,59,0.35)]">
-            <h2 className="text-lg font-semibold">Why founders use it</h2>
-            <ul className="mt-4 space-y-3 text-sm text-slate-300">
-              <li className="flex items-start gap-2">
-                <Zap className="mt-0.5 h-4 w-4 text-cyan-300" />
-                Get actionable findings instead of raw, noisy CLI output.
-              </li>
-              <li className="flex items-start gap-2">
-                <GitBranch className="mt-0.5 h-4 w-4 text-cyan-300" />
-                Monitor fresh commits continuously through GitHub webhooks.
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 text-cyan-300" />
-                Track remediation progress so leaks are closed, not forgotten.
-              </li>
-            </ul>
-          </div>
+        <div className="flex items-center gap-2">
+          <Link
+            href="#pricing"
+            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--foreground)] transition hover:border-[var(--accent)]"
+          >
+            Pricing
+          </Link>
+          <Link
+            href={session ? "/dashboard" : "/api/auth/github?callbackUrl=/dashboard"}
+            className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[#0d1117] transition hover:brightness-110"
+          >
+            {session ? "Open Dashboard" : "Connect GitHub"}
+          </Link>
         </div>
-      </section>
+      </header>
 
-      <section className="mx-auto grid w-full max-w-6xl gap-6 px-6 pb-20 md:grid-cols-2">
-        <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-6">
-          <h2 className="text-2xl font-semibold text-slate-100">The problem</h2>
-          <ul className="mt-4 space-y-3 text-sm text-slate-300">
-            {problemPoints.map((point) => (
-              <li key={point} className="flex items-start gap-2">
-                <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>{point}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-6">
-          <h2 className="text-2xl font-semibold text-slate-100">The solution</h2>
-          <ul className="mt-4 space-y-3 text-sm text-slate-200">
-            {solutionPoints.map((point) => (
-              <li key={point} className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 text-cyan-300" />
-                <span>{point}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </section>
-
-      <section className="px-6 pb-20">
-        <div className="mx-auto mb-8 w-full max-w-6xl">
-          <h2 className="text-3xl font-semibold text-slate-100">Straightforward pricing</h2>
-          <p className="mt-2 text-slate-400">
-            Pay per repository or move to an org plan when you manage multiple codebases.
+      <section className="mt-12 grid gap-6 rounded-2xl border border-[var(--border)] bg-[var(--background-elevated)]/70 p-6 md:grid-cols-[1.15fr_1fr] md:p-10">
+        <div>
+          <p className="inline-flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-xs text-emerald-300">
+            <ShieldCheck className="size-3.5" />
+            Security-audit SaaS for solo builders
           </p>
+
+          <h1 className="mt-5 text-3xl font-semibold tracking-tight text-[var(--foreground)] md:text-5xl">
+            One click to scan your GitHub repos for exposed API keys and service creds.
+          </h1>
+
+          <p className="mt-4 max-w-2xl text-base text-[var(--muted)] md:text-lg">
+            Env Secrets Scanner finds leaked AWS, Stripe, OpenAI, GitHub, and generic high-entropy tokens across
+            commit history, then keeps a live watchdog on new pushes. You get focused remediation instead of noisy CLI
+            dumps.
+          </p>
+
+          <div className="mt-6 flex flex-wrap gap-3">
+            <Link
+              href={session ? "/dashboard" : "/api/auth/github?callbackUrl=/dashboard"}
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[#0d1117] transition hover:brightness-110"
+            >
+              {session ? "Go to Dashboard" : "Start with GitHub OAuth"}
+              <ArrowRight className="size-4" />
+            </Link>
+            <a
+              href={process.env.NEXT_PUBLIC_STRIPE_PAYMENT_LINK as string}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-semibold text-[var(--foreground)] transition hover:border-[var(--accent)]"
+            >
+              Buy in Stripe
+            </a>
+          </div>
         </div>
-        <PricingTable checkoutUrl={checkoutUrl} />
+
+        <div className="rounded-xl border border-[var(--border)] bg-[#0f1623] p-5">
+          <h2 className="text-sm font-semibold uppercase tracking-[0.15em] text-[var(--muted)]">What you get</h2>
+          <ul className="mt-4 space-y-3 text-sm text-[var(--foreground)]">
+            <li className="flex items-start gap-2">
+              <GitBranch className="mt-0.5 size-4 text-[var(--accent)]" />
+              Deep history scan across recent commits and touched files
+            </li>
+            <li className="flex items-start gap-2">
+              <BellRing className="mt-0.5 size-4 text-[var(--accent)]" />
+              Webhook watchdog that inspects newly pushed commits
+            </li>
+            <li className="flex items-start gap-2">
+              <FileSearch className="mt-0.5 size-4 text-[var(--accent)]" />
+              Inline finding cards with severity, entropy, and fix guidance
+            </li>
+            <li className="flex items-start gap-2">
+              <AlertOctagon className="mt-0.5 size-4 text-[var(--accent)]" />
+              Lower noise than CLI-only scanners for solo repo fleets
+            </li>
+          </ul>
+        </div>
       </section>
 
-      <section className="mx-auto w-full max-w-5xl px-6 pb-24">
-        <h2 className="text-3xl font-semibold text-slate-100">FAQ</h2>
-        <div className="mt-6 space-y-4">
-          {faqItems.map((item) => (
-            <div key={item.question} className="rounded-xl border border-slate-800 bg-slate-950/70 p-5">
-              <h3 className="text-lg font-medium text-slate-100">{item.question}</h3>
-              <p className="mt-2 text-sm leading-6 text-slate-300">{item.answer}</p>
-            </div>
+      <section className="mt-10 grid gap-4 md:grid-cols-3">
+        <article className="rounded-xl border border-[var(--border)] bg-[#0f1623] p-4">
+          <p className="text-2xl font-semibold text-[var(--foreground)]">3-10 repos</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">Ideal footprint for indie hackers and solo founders.</p>
+        </article>
+        <article className="rounded-xl border border-[var(--border)] bg-[#0f1623] p-4">
+          <p className="text-2xl font-semibold text-[var(--foreground)]">Regex + entropy</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">Signals combine provider patterns with entropy ranking.</p>
+        </article>
+        <article className="rounded-xl border border-[var(--border)] bg-[#0f1623] p-4">
+          <p className="text-2xl font-semibold text-[var(--foreground)]">Hosted dashboard</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">Actionable UI instead of raw terminal output.</p>
+        </article>
+      </section>
+
+      <section className="mt-10">
+        <PricingTable />
+      </section>
+
+      <section className="mt-10 rounded-2xl border border-[var(--border)] bg-[var(--background-elevated)]/70 p-6 md:p-8">
+        <h2 className="text-2xl font-semibold text-[var(--foreground)]">FAQ</h2>
+        <div className="mt-5 space-y-4">
+          {FAQ_ITEMS.map((item) => (
+            <article key={item.question} className="rounded-lg border border-[var(--border)] bg-[#0f1623] p-4">
+              <h3 className="text-base font-semibold text-[var(--foreground)]">{item.question}</h3>
+              <p className="mt-1 text-sm text-[var(--muted)]">{item.answer}</p>
+            </article>
           ))}
         </div>
       </section>
